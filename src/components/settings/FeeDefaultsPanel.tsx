@@ -27,6 +27,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { NumericInput } from '../NumericInput';
 
 const DUE_DAY_PRESETS: { day: number | null; label: string; shortLabel: string; description?: string }[] = [
   { day: null, label: 'No default (Leave blank)', shortLabel: 'None', description: 'Voucher generator leaves due date blank' },
@@ -242,8 +243,8 @@ export const FeeDefaultsPanel: React.FC<FeeDefaultsPanelProps> = (props) => {
           <div className="flex items-center gap-2 self-end sm:self-auto lg:self-start shrink-0">
             <div className="relative w-36">
               <span className="absolute left-3 top-2 text-xs font-bold text-slate-400">{getCurrencyCode()}</span>
-              <input
-                type="number"
+              <NumericInput
+
                 min="0"
                 id="input-default-late-fee-rate"
                 disabled={!hasPermission('settings.manage')}
@@ -413,8 +414,8 @@ export const FeeDefaultsPanel: React.FC<FeeDefaultsPanelProps> = (props) => {
               <span className="absolute left-3 top-2 text-xs font-bold text-slate-400 pointer-events-none select-none">
                 {getCurrencyCode()}
               </span>
-              <input
-                type="number"
+              <NumericInput
+
                 min="1"
                 max="10000"
                 id="input-transport-rounding-multiple"
@@ -529,8 +530,8 @@ export const FeeDefaultsPanel: React.FC<FeeDefaultsPanelProps> = (props) => {
               <span className="absolute left-3 top-2 text-xs font-bold text-slate-400 pointer-events-none select-none">
                 {getCurrencyCode()}
               </span>
-              <input
-                type="number"
+              <NumericInput
+
                 min="1"
                 max="10000"
                 id="input-rounding-multiple"

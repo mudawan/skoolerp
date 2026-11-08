@@ -124,6 +124,45 @@ sudo systemctl start skooler
 
 ---
 
+## Option 3: Native Windows (no Docker) with NSSM
+
+Uses fewer resources than Docker. The app runs as a Windows service and PostgreSQL runs natively.
+
+Requirements: Node.js (LTS), PostgreSQL for Windows, [NSSM](https://nssm.cc), and the project folder (for example `C:\skooler`).
+
+1. **Create the database.** In pgAdmin or `psql`, create an empty database named `school_db`. The app creates its own tables on first start.
+2. **Install and build**, from the project folder:
+   ```bat
+   npm ci
+   npm run build
+   ```
+   (Use `npm install` if there is no `package-lock.json`.) The server is built to `dist\server.cjs`.
+3. **Edit `start.bat`.** It sets the environment variables and starts the server. Change `POSTGRES_PASSWORD` and `DATABASE_URL` to your real password. Keep `COOKIE_SECURE=false` for plain HTTP on the LAN, and set it to `true` only when HTTPS is in front of the app. The last line writes the server's output to `logs\server.log`; the line above it prints to the console instead. Keep one of the two.
+4. **Test it by hand.** Run `start.bat`, then open `http://localhost:3000`. Stop it with Ctrl+C before installing the service.
+5. **Install it as a service.** From an administrator command prompt:
+   ```bat
+   nssm install Skooler "C:\skooler\start.bat"
+   nssm set Skooler AppDirectory "C:\skooler"
+   nssm set Skooler Start SERVICE_AUTO_START
+   nssm set Skooler AppExit Default Restart
+   nssm start Skooler
+   ```
+   Check it with `nssm status Skooler`. Open Windows Services to see it listed.
+6. **Allow the port** (if other computers on the LAN connect): add an inbound Windows Firewall rule for TCP port 3000.
+7. **Schedule backups.** NSSM is for programs that run all the time, so use Windows Task Scheduler for the daily backup, not NSSM. `scripts\backup.bat` runs `pg_dump` and deletes dumps older than 30 days. Open it and set `PGBIN` (your PostgreSQL `bin` folder) and `PGPASSWORD`, then schedule it from an administrator command prompt:
+   ```bat
+   schtasks /create /tn "Skooler Backup" /tr "C:\skooler\scripts\backup.bat" /sc daily /st 02:00 /ru SYSTEM
+   ```
+   Run it once (`schtasks /run /tn "Skooler Backup"`) and confirm a file appears in `backups\` and `backups\backup.log` says `ok`. Restore a dump with `pg_restore -h 127.0.0.1 -U postgres -d school_db --clean <file>`. Also copy the `backups` folder to another drive or machine regularly; a backup on the same disk as the database does not protect against disk failure.
+
+### Native Windows management commands
+- Stop / start / restart: `nssm stop Skooler`, `nssm start Skooler`, `nssm restart Skooler`
+- Live log: `powershell Get-Content C:\skooler\logs\server.log -Wait`
+- Upgrade: `nssm stop Skooler`, run the backup task once, update the files, `npm ci` and `npm run build`, then `nssm start Skooler`.
+- Remove the service: `nssm remove Skooler confirm`
+
+---
+
 ## Automated Daily Backups
 
 The project includes an automated backup script at `./scripts/backup.sh` supporting PostgreSQL.

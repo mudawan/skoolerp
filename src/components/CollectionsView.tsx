@@ -35,6 +35,7 @@ import {
   List,
   Plus,
   Printer,
+  QrCode,
   Receipt,
   Save,
   Search,
@@ -42,6 +43,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { NumericInput } from './NumericInput';
+import { ScanCollectModal } from './collections/ScanCollectModal';
 
 export const CollectionsView: React.FC = () => {
   const {
@@ -146,6 +149,7 @@ export const CollectionsView: React.FC = () => {
 
   // Bulk CSV Modal State
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [showScanCollect, setShowScanCollect] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [bulkImportStatus, setBulkImportStatus] = useState<{ message: string | null; error: string | null }>({
     message: null,
@@ -463,26 +467,7 @@ export const CollectionsView: React.FC = () => {
         'success'
       );
       setShowDirectModal(false);
-
-      const targetStudent = selectedStudent || students.find((s) => s.id === selectedVoucher.studentId);
-      const studentClass = classes.find((c) => c.id === targetStudent?.classId || c.id === selectedVoucher.classId);
-      // The receipt shows the voucher exactly as the server saved it.
-      const updatedAmountPaid = (selectedVoucher.amountPaid || 0) + numAmount;
-      const updatedNetDue = dynamicNetDue > 0 ? dynamicNetDue : selectedVoucher.netDue;
-
-      setReceiptModalData({
-        transaction: res.transaction,
-        voucher: res.voucher || {
-          ...selectedVoucher,
-          particulars: directItems.length > 0 ? directItems : selectedVoucher.particulars,
-          amountPaid: updatedAmountPaid,
-          netDue: updatedNetDue,
-          status: updatedAmountPaid >= updatedNetDue && updatedNetDue > 0 ? 'Paid' : 'Partial',
-        },
-        student: targetStudent!,
-        schoolClass: studentClass,
-      });
-      setShowReceiptModal(true);
+      // The receipt no longer opens automatically; the operator opens it from the receipt button.
     } else {
       showToast(res.error || 'Failed to record fee collection', 'error');
     }
@@ -1043,6 +1028,16 @@ export const CollectionsView: React.FC = () => {
               >
                 <Plus className="w-4 h-4" />
                 Record Payment
+              </button>
+              <button
+                type="button"
+                id="btn-scan-collect"
+                onClick={() => setShowScanCollect(true)}
+                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
+                title="Scan voucher QR codes and record payments in bulk"
+              >
+                <QrCode className="w-4 h-4" />
+                Scan &amp; Collect
               </button>
               <button
                 type="button"
@@ -1837,8 +1832,8 @@ export const CollectionsView: React.FC = () => {
                           <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400 text-xs">
                             {getCurrencyCode()}
                           </span>
-                          <input
-                            type="number"
+                          <NumericInput
+
                             min="1"
                             step="1"
                             required
@@ -1967,6 +1962,8 @@ export const CollectionsView: React.FC = () => {
       )}
 
       {/* Bulk CSV Import Modal */}
+      {showScanCollect && <ScanCollectModal onClose={() => setShowScanCollect(false)} />}
+
       {showBulkModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div

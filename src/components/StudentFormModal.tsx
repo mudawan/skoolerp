@@ -23,6 +23,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { NumericInput } from './NumericInput';
 
 interface StudentFormModalProps {
   student: Student | null; // If null, adding new student
@@ -657,8 +658,8 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 <label className="block font-bold text-slate-700 mb-1">
                   Discount in Fee ({getCurrencyCode()}) *
                 </label>
-                <input
-                  type="number"
+                <NumericInput
+
                   required
                   min="0"
                   placeholder="0"

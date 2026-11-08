@@ -20,6 +20,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { NumericInput } from '../NumericInput';
 
 export interface ProfilePanelProps {
   profileData: InstituteProfile;
@@ -516,8 +517,8 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = (props) => {
               </label>
               <div className="relative max-w-xs flex items-center gap-2">
                 <div className="relative flex-1">
-                  <input
-                    type="number"
+                  <NumericInput
+
                     id="input-custom-timeout-minutes"
                     min={1}
                     max={180}

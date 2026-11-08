@@ -7,6 +7,7 @@ import { VoucherParticularsEditor } from '../VoucherParticularsEditor';
 import { DatePicker } from '../DatePicker';
 import { StudentAvatar } from '../StudentAvatar';
 import { Coins, Info, Receipt, X } from 'lucide-react';
+import { NumericInput } from '../NumericInput';
 
 export type CollectMode = PaymentMode;
 
@@ -254,8 +255,8 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400 text-xs">
                         {getCurrencyCode()}
                       </span>
-                      <input
-                        type="number"
+                      <NumericInput
+
                         step="1"
                         required
                         min="1"

@@ -47,6 +47,7 @@ export const DefaultersView: React.FC = () => {
     updateVoucherParticulars,
     bulkCarryForwardDefaulters,
     undoCarryForwardVoucher,
+    undoCarryForwardVouchers,
     financialSaving,
     getMonthClosureStatus,
     hasPermission,
@@ -63,7 +64,7 @@ export const DefaultersView: React.FC = () => {
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [addLateFine, setAddLateFine] = useState(true);
-  const [carryFineAmount, setCarryFineAmount] = useState<number>(defaultLateFeeRate || 500);
+  const [carryFineAmount, setCarryFineAmount] = useState<number>(defaultLateFeeRate);
   const [activeTab, setActiveTab] = useState<'uncarried' | 'zeroDue' | 'carried'>('uncarried');
 
   // Search & Filter State
@@ -122,7 +123,7 @@ export const DefaultersView: React.FC = () => {
   }, [inspectVoucher, templates, globalTemplates]);
 
   useEffect(() => {
-    setCarryFineAmount(defaultLateFeeRate || 500);
+    setCarryFineAmount(defaultLateFeeRate);
   }, [defaultLateFeeRate]);
 
   // Reset page to 1 whenever tab, search, class filter, or itemsPerPage changes
@@ -206,28 +207,15 @@ export const DefaultersView: React.FC = () => {
 
   const executeBulkUndoCarryForward = async () => {
     if (!bulkUndoModal || financialSaving) return;
-    let done = 0;
-    const failures: string[] = [];
-    const restoredIds: string[] = [];
-    for (const v of bulkUndoModal.valid) {
-      const res = await undoCarryForwardVoucher(v.id);
-      if (res.success) {
-        done++;
-        restoredIds.push(v.id);
-      } else {
-        failures.push(res.error || `Voucher ${v.voucherNo} failed`);
-      }
-    }
-    setSelectedIds((prev) => prev.filter((id) => !restoredIds.includes(id)));
-    setBulkUndoModal(null);
-    if (done > 0) {
-      showToast(
-        `Reverted carry forward on ${done} voucher(s).` +
-          (failures.length > 0 ? ` ${failures.length} failed.` : '')
-      );
-    }
-    if (failures.length > 0 && done === 0) {
-      showToast(failures[0], 'error');
+    const ids = bulkUndoModal.valid.map((v) => v.id);
+    // One server transaction: every voucher is restored or none is.
+    const res = await undoCarryForwardVouchers(ids);
+    if (res.success) {
+      setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+      setBulkUndoModal(null);
+      showToast(`Reverted carry forward on ${res.count ?? ids.length} voucher(s).`);
+    } else {
+      showToast(res.error || 'Failed to undo carry forward. No vouchers were changed.', 'error');
     }
   };
 
@@ -600,7 +588,7 @@ export const DefaultersView: React.FC = () => {
       return;
     }
 
-    setCarryFineAmount(defaultLateFeeRate || 500);
+    setCarryFineAmount(defaultLateFeeRate);
     setCarryModal({
       isOpen: true,
       targetVouchers,
@@ -609,7 +597,7 @@ export const DefaultersView: React.FC = () => {
   };
 
   const handleOpenCarryModalSingle = (v: FeeVoucher) => {
-    setCarryFineAmount(v.lateFeeRate || defaultLateFeeRate || 500);
+    setCarryFineAmount(v.lateFeeRate ?? defaultLateFeeRate);
     setCarryModal({
       isOpen: true,
       targetVouchers: [v],

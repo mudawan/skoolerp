@@ -27,6 +27,8 @@ import { hashPassword, verifyPassword } from './src/utils/passwords';
 import { isPermissionAllowed, ALL_PERMISSION_CODES } from './src/utils/permissions';
 import { PAYMENT_MODES, DEFAULT_PAYMENT_MODE, isPaymentMode } from './src/utils/paymentMode';
 import { applyCarryForward, CURRENCY_OPTIONS } from './src/utils/feeMath';
+import { undoCarryForwardAtomic } from './server/undo-carry-forward';
+import { sortForNumbering } from './server/voucher-numbering';
 import type { FeeVoucher } from './src/types';
 
 const PORT = 3000;
@@ -262,13 +264,17 @@ async function startServer() {
   // de facto Admin-only gate with no error or warning anywhere. Throwing here
   // turns that entire bug class into a loud, immediate boot-time failure
   // instead of a silent authorization hole.
-  function requireAuth(requiredPermission?: string) {
-    if (requiredPermission && !ALL_PERMISSION_CODES.includes(requiredPermission)) {
-      throw new Error(
-        `[RBAC CONFIG ERROR] requireAuth() was called with unknown permission code '${requiredPermission}'. ` +
-          `This code does not exist in ALL_PERMISSION_CODES (src/utils/permissions.ts). ` +
-          `Fix the route definition or add the permission to the catalog before deploying.`
-      );
+  /** One permission code, or a list of which any one is enough. */
+  function requireAuth(requiredPermission?: string | string[]) {
+    const requiredList = requiredPermission === undefined ? [] : Array.isArray(requiredPermission) ? requiredPermission : [requiredPermission];
+    for (const code of requiredList) {
+      if (!ALL_PERMISSION_CODES.includes(code)) {
+        throw new Error(
+          `[RBAC CONFIG ERROR] requireAuth() was called with unknown permission code '${code}'. ` +
+            `This code does not exist in ALL_PERMISSION_CODES (src/utils/permissions.ts). ` +
+            `Fix the route definition or add the permission to the catalog before deploying.`
+        );
+      }
     }
 
     return (req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) => {
@@ -310,19 +316,14 @@ async function startServer() {
       }
 
       // 4. Check Granular RBAC Permissions
-      if (requiredPermission) {
-        const allowed = isPermissionAllowed(
-          {
-            role: req.user.role as any,
-            permissions: req.user.permissions,
-          },
-          requiredPermission
-        );
+      if (requiredList.length > 0) {
+        const user = { role: req.user.role as any, permissions: req.user.permissions };
+        const allowed = requiredList.some((code) => isPermissionAllowed(user, code));
 
         if (!allowed) {
           return res.status(403).json({
             success: false,
-            error: `Access denied: Insufficient privileges (requires '${requiredPermission}').`,
+            error: `Access denied: Insufficient privileges (requires ${requiredList.map((c) => `'${c}'`).join(' or ')}).`,
           });
         }
       }
@@ -514,7 +515,7 @@ async function startServer() {
   function registerSimpleEntityCrud(opts: {
     path: string;
     config: SimpleEntityConfig;
-    viewPermission: string;
+    viewPermission: string | string[];
     managePermission: string;
     deletePermission?: string;
     orderBy?: string;
@@ -1647,7 +1648,7 @@ async function startServer() {
   registerSimpleEntityCrud({
     path: '/api/classes',
     config: CLASS_ENTITY_CONFIG,
-    viewPermission: 'classes.view',
+    viewPermission: ['classes.view', 'dashboard.financials'],
     managePermission: 'classes.manage',
     deletePermission: 'classes.delete',
     orderBy: 'sort_order ASC, name ASC',
@@ -1753,7 +1754,7 @@ async function startServer() {
 
   // --- Students: search/paginate/CRUD, replacing the old "ship the whole roster" pattern ---
 
-  app.get('/api/students', requireAuth('students.view'), async (req: AuthenticatedRequest, res) => {
+  app.get('/api/students', requireAuth(['students.view', 'dashboard.financials']), async (req: AuthenticatedRequest, res) => {
     try {
       const institutionId = req.institutionId as string;
       const { q, classId, familyId, status, ids, page, pageSize } = req.query;
@@ -1978,7 +1979,7 @@ async function startServer() {
 
   // --- Vouchers / Collections / Transactions (read side — writes go through the dedicated transactional endpoints below) ---
 
-  app.get('/api/vouchers', requireAuth('fees.view'), async (req: AuthenticatedRequest, res) => {
+  app.get('/api/vouchers', requireAuth(['fees.view', 'dashboard.financials']), async (req: AuthenticatedRequest, res) => {
     try {
       const institutionId = req.institutionId as string;
       const { studentId, classId, month, status, page, pageSize, window: win, monthFrom, monthBefore } = req.query;
@@ -2000,7 +2001,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/collections', requireAuth('fees.view'), async (req: AuthenticatedRequest, res) => {
+  app.get('/api/collections', requireAuth(['fees.view', 'dashboard.financials']), async (req: AuthenticatedRequest, res) => {
     try {
       const institutionId = req.institutionId as string;
       const { dateFrom, dateTo, page, pageSize, studentId, window: win, monthFrom, monthBefore } = req.query;
@@ -2021,7 +2022,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/transactions', requireAuth('fees.view'), async (req: AuthenticatedRequest, res) => {
+  app.get('/api/transactions', requireAuth(['fees.view', 'dashboard.financials']), async (req: AuthenticatedRequest, res) => {
     try {
       const institutionId = req.institutionId as string;
       const { studentId, voucherId, collectionId, dateFrom, dateTo, page, pageSize, window: win, monthFrom, monthBefore } = req.query;
@@ -2235,7 +2236,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/locked-months', requireAuth('fees.view'), async (req: AuthenticatedRequest, res) => {
+  app.get('/api/locked-months', requireAuth(['fees.view', 'dashboard.financials']), async (req: AuthenticatedRequest, res) => {
     try {
       const institutionId = req.institutionId as string;
       const details = await dbService.listLockedMonthDetails(institutionId);
@@ -2519,8 +2520,10 @@ async function startServer() {
         // supplied by the client is ignored. One atomic block is reserved per
         // billing year inside this same locked transaction, so numbers are
         // contiguous, monotonic and can never collide.
+        // Numbers follow student registration order (within the run), not request order.
+        const orderedPending = await sortForNumbering(helpers.client, institutionId, pending, (i: any) => String(i.studentId), (i: any) => String(i.month));
         const itemsByYear = new Map<string, any[]>();
-        for (const item of pending) {
+        for (const item of orderedPending) {
           const yearStr = String(item.month).split('-')[0];
           if (!itemsByYear.has(yearStr)) itemsByYear.set(yearStr, []);
           itemsByYear.get(yearStr)!.push(item);
@@ -2793,9 +2796,11 @@ async function startServer() {
           // Number any auto-created destination vouchers on the server (atomic block).
           if (createdIds.length > 0) {
             const year = targetMonth.split('-')[0];
-            const numbers = await helpers.mintDocumentNumberBlock('FE', year, createdIds.length);
+            const created = list.filter((v) => createdIds.includes(v.id));
+            const orderedIds = (await sortForNumbering(helpers.client, institutionId, created, (v) => v.studentId, (v) => v.month)).map((v) => v.id);
+            const numbers = await helpers.mintDocumentNumberBlock('FE', year, orderedIds.length);
             list = list.map((v) => {
-              const idx = createdIds.indexOf(v.id);
+              const idx = orderedIds.indexOf(v.id);
               return idx >= 0 ? { ...v, voucherNo: numbers[idx] } : v;
             });
           }
@@ -2896,6 +2901,85 @@ async function startServer() {
     } catch (err: any) {
       console.error('[API] Error in bulk carry forward:', err);
       res.status(500).json({ success: false, error: err?.message || 'Bulk carry forward failed' });
+    }
+  });
+
+  // Atomic undo of carry-forward. Mirrors /carry-forward-batch: the client sends only
+  // voucher ids; the server locks them (and the students' later vouchers), re-checks
+  // every rule with the shared applyUndoCarryForward(), and writes all restorations
+  // in ONE transaction. Strictly all-or-nothing: if any voucher cannot be undone
+  // (not Carried, a later voucher exists, month locked) nothing is changed.
+  app.post('/api/vouchers/undo-carry-forward-batch', requireAuth('defaulters.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const clientId = (req.headers['x-client-id'] as string) || req.body._clientId || '';
+      const institutionId = req.institutionId as string;
+      const rawVoucherIds = req.body?.voucherIds;
+      if (
+        !Array.isArray(rawVoucherIds) ||
+        rawVoucherIds.length === 0 ||
+        rawVoucherIds.length > 5000 ||
+        !rawVoucherIds.every((id: any) => typeof id === 'string' && id.length > 0)
+      ) {
+        return res.status(400).json({ success: false, error: 'voucherIds must be a non-empty array of voucher ids.' });
+      }
+      const voucherIds: string[] = Array.from(new Set<string>(rawVoucherIds));
+
+      let restored: FeeVoucher[] = [];
+      try {
+        restored = await undoCarryForwardAtomic(dbService, institutionId, voucherIds);
+      } catch (txErr: any) {
+        return res.status(txErr?.httpStatus || 500).json({ success: false, error: txErr?.message || 'Undo carry forward failed' });
+      }
+
+      dbService.incrementRevision(institutionId);
+      const revInfo = dbService.getRevisionInfo(institutionId);
+
+      {
+        const months = [...new Set(restored.map((v) => v.month))].sort();
+        let targetLabel = `${restored.length} voucher(s)`;
+        let description = `Reverted carry forward on ${restored.length} voucher(s) from ${months.join(', ')}.`;
+        if (restored.length === 1) {
+          try {
+            const st = await dbService.getStudentById(institutionId, restored[0].studentId);
+            targetLabel = st ? `${st.name} (${st.regNo})` : restored[0].voucherNo;
+            description = `Reverted carry-forward status for voucher ${restored[0].voucherNo} (${st?.name || 'Unknown'}). Restored to active status in month ${restored[0].month}.`;
+          } catch {
+            targetLabel = restored[0].voucherNo;
+          }
+        }
+        await recordAudit(req, {
+          actionType: 'carry_forward',
+          actionTitle: restored.length === 1 ? 'Carry Forward Operation Reverted' : 'Carry Forward Operations Reverted',
+          module: 'Defaulters',
+          description,
+          targetId: restored.length === 1 ? restored[0].voucherNo : undefined,
+          targetLabel,
+          month: months.length === 1 ? months[0] : undefined,
+          newValue: 'Active (Restored)',
+          metadata: {
+            count: restored.length,
+            months,
+            voucherNos: restored.slice(0, 500).map((v) => v.voucherNo),
+          },
+        });
+      }
+
+      broadcastEvent(
+        {
+          type: 'vouchers_bulk_carried',
+          institutionId,
+          count: restored.length,
+          revision: revInfo.revision,
+          originClientId: clientId,
+          lastModified: revInfo.lastModified,
+        },
+        institutionId
+      );
+
+      res.json({ success: true, count: restored.length, updatedVouchers: restored, revision: revInfo.revision });
+    } catch (err: any) {
+      console.error('[API] Error in undo carry forward:', err);
+      res.status(500).json({ success: false, error: err?.message || 'Undo carry forward failed' });
     }
   });
 
@@ -3046,7 +3130,8 @@ async function startServer() {
             newVouchersByYear.get(vYear)!.push(upserts[v.id]);
           }
         }
-        for (const [vYear, list] of newVouchersByYear) {
+        for (const [vYear, unordered] of newVouchersByYear) {
+          const list = await sortForNumbering(helpers.client, institutionId, unordered, (v: any) => String(v.studentId), (v: any) => String(v.month));
           const numbers = await helpers.mintDocumentNumberBlock('FE', vYear, list.length);
           list.forEach((v, i) => {
             v.voucherNo = numbers[i];

@@ -1,7 +1,8 @@
 import React from 'react';
 import { FeeVoucher, VoucherItem } from '../../types';
-import { formatCurrency, getAppliedFineAmount, getEffectiveMultiple } from '../../utils/feeMath';
+import { formatCurrency, formatPlainAmount, getAppliedFineAmount, getEffectiveMultiple } from '../../utils/feeMath';
 import { RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
+import { ReissueComparison, ReissueComparisonTable } from './ReissueComparisonTable';
 
 interface VoucherDetailModalProps {
   voucher: FeeVoucher;
@@ -11,7 +12,10 @@ interface VoucherDetailModalProps {
   canUndoCarry: boolean;
   canDelete: boolean;
   canReissue?: boolean;
-  onReissue?: (v: FeeVoucher) => void;
+  /** Read-only before/after of a reissue; shown before the operator confirms. */
+  onPreviewReissue?: (v: FeeVoucher) => ReissueComparison;
+  /** `expectedFingerprint` ties the write to the result that was shown. */
+  onReissue?: (v: FeeVoucher, expectedFingerprint?: string) => void;
   onUndoCarry: (v: FeeVoucher) => void;
   onDelete: (v: FeeVoucher) => void;
   onClose: () => void;
@@ -25,15 +29,17 @@ export const VoucherDetailModal: React.FC<VoucherDetailModalProps> = ({
   canUndoCarry,
   canDelete,
   canReissue = false,
+  onPreviewReissue,
   onReissue,
   onUndoCarry,
   onDelete,
   onClose,
 }) => {
-  const [confirmReissue, setConfirmReissue] = React.useState(false);
+  const [comparison, setComparison] = React.useState<ReissueComparison | null>(null);
+  const canConfirm = !!comparison && !('error' in comparison) && comparison.hasChanges;
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl max-w-md w-full p-4 sm:p-6 shadow-2xl space-y-3 sm:space-y-4 my-auto max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden">
+      <div className={`bg-white rounded-2xl ${comparison ? 'max-w-2xl' : 'max-w-md'} w-full p-4 sm:p-6 shadow-2xl space-y-3 sm:space-y-4 my-auto max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden`}>
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 shrink-0">
           <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate pr-2">
             Voucher Details &bull; <span className="font-mono">{voucher.voucherNo}</span>
@@ -48,6 +54,15 @@ export const VoucherDetailModal: React.FC<VoucherDetailModalProps> = ({
         </div>
 
         <div className="space-y-2 text-xs overflow-y-auto flex-1 min-h-0">
+          {comparison && 'error' in comparison && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800">
+              {comparison.error}
+            </div>
+          )}
+          {comparison && !('error' in comparison) && (
+            <ReissueComparisonTable comparison={comparison} roundingMultiple={roundingMultiple} />
+          )}
+          {!comparison && (
           <div className="border border-slate-200 rounded-xl overflow-hidden max-h-[55vh] overflow-y-auto">
             <table className="w-full text-left">
               <thead className="bg-slate-100 font-bold text-slate-700 border-b border-slate-200 sticky top-0 z-10">
@@ -65,7 +80,7 @@ export const VoucherDetailModal: React.FC<VoucherDetailModalProps> = ({
                         item.amount < 0 ? 'text-emerald-700' : 'text-slate-900'
                       }`}
                     >
-                      {formatCurrency(item.amount)}
+                      {formatPlainAmount(item.amount)}
                     </td>
                   </tr>
                 ))}
@@ -88,11 +103,12 @@ export const VoucherDetailModal: React.FC<VoucherDetailModalProps> = ({
               </tfoot>
             </table>
           </div>
+          )}
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between pt-2 border-t border-slate-100 gap-2">
           <div className="flex items-center gap-2 flex-wrap">
-            {voucher.status === 'Carried' && canUndoCarry && (
+            {!comparison && voucher.status === 'Carried' && canUndoCarry && (
               <button
                 type="button"
                 onClick={() => onUndoCarry(voucher)}
@@ -102,32 +118,34 @@ export const VoucherDetailModal: React.FC<VoucherDetailModalProps> = ({
                 <span>Undo Carry Forward</span>
               </button>
             )}
-            {canReissue && onReissue && voucher.status !== 'Carried' && voucher.status !== 'Reversed' && voucher.voucherType !== 'Admission' && (
-              confirmReissue ? (
-                <div className="flex items-center gap-1.5 px-2 py-1.5 bg-teal-50 border border-teal-200 rounded-xl text-[11px] text-teal-900">
-                  <span className="font-semibold">Rebuild from current fee settings? Manual edits are replaced; payments are kept.</span>
+            {canReissue && onReissue && onPreviewReissue && voucher.status !== 'Carried' && voucher.status !== 'Reversed' && voucher.voucherType !== 'Admission' && (
+              comparison ? (
+                <>
                   <button
                     type="button"
+                    disabled={!canConfirm}
                     onClick={() => {
-                      setConfirmReissue(false);
-                      onReissue(voucher);
+                      const shown = comparison;
+                      setComparison(null);
+                      if (!('error' in shown)) onReissue(voucher, shown.fingerprint);
                     }}
-                    className="px-2 py-1 bg-teal-700 hover:bg-teal-800 text-white font-bold rounded-lg cursor-pointer"
+                    className="flex-1 sm:flex-initial px-3 py-2 bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
-                    Reissue
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Confirm Reissue</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setConfirmReissue(false)}
-                    className="px-2 py-1 bg-white border border-teal-200 font-bold rounded-lg cursor-pointer"
+                    onClick={() => setComparison(null)}
+                    className="flex-1 sm:flex-initial px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold rounded-xl text-xs transition cursor-pointer"
                   >
-                    Cancel
+                    Back
                   </button>
-                </div>
+                </>
               ) : (
                 <button
                   type="button"
-                  onClick={() => setConfirmReissue(true)}
+                  onClick={() => setComparison(onPreviewReissue(voucher))}
                   className="flex-1 sm:flex-initial px-3 py-2 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -135,7 +153,7 @@ export const VoucherDetailModal: React.FC<VoucherDetailModalProps> = ({
                 </button>
               )
             )}
-            {canDelete && (
+            {!comparison && canDelete && (
               <button
                 type="button"
                 onClick={() => onDelete(voucher)}

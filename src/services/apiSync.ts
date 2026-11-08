@@ -900,6 +900,38 @@ export async function apiCarryForwardBatch(params: {
 }
 
 /**
+ * Atomically reverts carry-forward on the given vouchers: one request, one server
+ * transaction, strictly all-or-nothing (the server re-checks every rule).
+ */
+export async function apiUndoCarryForwardBatch(params: { voucherIds: string[] }): Promise<{
+  success: boolean;
+  count?: number;
+  updatedVouchers?: any[];
+  error?: string;
+}> {
+  if (!isConnected) {
+    return {
+      success: false,
+      error: 'Database is currently offline. Undoing a carry forward is blocked until connection to PostgreSQL is restored.',
+    };
+  }
+  try {
+    const res = await fetch('/api/vouchers/undo-carry-forward-batch', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-client-id': CLIENT_ID,
+        ...instHeaders(),
+      },
+      body: JSON.stringify(params),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network request failed' };
+  }
+}
+
+/**
  * Persists a targeted set of voucher/transaction/collection changes the
  * client has already computed (voucher deletion with cascade/auto-heal,
  * collection-reversal fine undo, etc.) — see the server-side handler's

@@ -74,6 +74,16 @@ export const ALL_PERMISSIONS: PermissionDefinition[] = [
     categoryLabel: 'Dashboard & KPIs',
     riskLevel: 'low',
   },
+  {
+    id: 'dashboard.financials',
+    code: 'dashboard.financials',
+    name: 'See Dashboard Figures',
+    description:
+      'Lets the dashboard and reports load the fee data behind their figures (vouchers, collections, transactions, closed months) and the student and class lists they count from. It does not open the Fee Vouchers, Collections or Defaulters screens. For an executive account.',
+    category: 'dashboard',
+    categoryLabel: 'Dashboard & KPIs',
+    riskLevel: 'medium',
+  },
 
   // 2. Students
   {
@@ -365,6 +375,7 @@ export const ROLE_PRESET_PERMISSIONS: Record<UserRole, string[]> = {
   Admin: [...ALL_PERMISSION_CODES],
   Accountant: [
     'dashboard.view',
+    'dashboard.financials',
     'students.view',
     'students.manage',
     'families.view',
@@ -388,6 +399,7 @@ export const ROLE_PRESET_PERMISSIONS: Record<UserRole, string[]> = {
   ],
   Viewer: [
     'dashboard.view',
+    'dashboard.financials',
     'students.view',
     'families.view',
     'classes.view',
@@ -427,6 +439,14 @@ export const SPECIALTY_PRESETS: SpecialtyPreset[] = [
     role: 'Accountant',
     description: 'Handles day-to-day operations: student management, fee generation, collections, defaulters, and ledgers.',
     permissions: ROLE_PRESET_PERMISSIONS.Accountant,
+  },
+  {
+    id: 'executive',
+    name: 'Executive / Management',
+    badge: 'Key Figures Only',
+    role: 'Custom',
+    description: 'Sees the dashboard figures and financial reports. No access to vouchers, collections, defaulters or settings.',
+    permissions: ['dashboard.view', 'dashboard.financials', 'fees.report'],
   },
   {
     id: 'cashier',

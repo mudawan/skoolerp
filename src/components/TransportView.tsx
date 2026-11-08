@@ -15,6 +15,7 @@ import { BulkStopsCsvModal, BulkStopPreviewRow } from './transport/BulkStopsCsvM
 import { CopyPreviousMonthModal, CopyPreviewRow, CopyFilter } from './transport/CopyPreviousMonthModal';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
 import { Bus, CalendarDays, Copy, CheckCircle, AlertCircle, LayoutGrid, List, MapPin, Pencil, Plus, Trash2, X, ArrowUpDown, ArrowUp, ArrowDown, Search, Check, Upload, GripVertical } from 'lucide-react';
+import { NumericInput } from './NumericInput';
 
 export const TransportView: React.FC = () => {
   const {
@@ -2691,8 +2692,8 @@ export const TransportView: React.FC = () => {
                       <span className="text-[11px] whitespace-nowrap">Days:</span>
                     </div>
 
-                    <input
-                      type="number"
+                    <NumericInput
+
                       min="0"
                       max={totalDaysInMonth}
                       value={globalMonthDays}

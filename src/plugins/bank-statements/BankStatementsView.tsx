@@ -38,6 +38,7 @@ import type {
   StatementUploadSummary,
   Suggestion,
 } from './shared';
+import { NumericInput } from '../../components/NumericInput';
 
 type Tab = 'open' | 'applied' | 'ignored';
 
@@ -1924,8 +1925,8 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
       <td className="px-3 py-3 text-right whitespace-nowrap">
         <div className="relative inline-flex items-center">
           <span className="absolute left-2 text-[10px] text-slate-400 font-mono select-none">Rs.</span>
-          <input
-            type="number"
+          <NumericInput
+
             min="0"
             max={tx.amount}
             step="1"
@@ -1953,8 +1954,8 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
       <td className="px-3 py-3 text-right whitespace-nowrap">
         <div className="relative inline-flex items-center">
           <span className="absolute left-2 text-[10px] text-slate-400 font-mono select-none">Rs.</span>
-          <input
-            type="number"
+          <NumericInput
+
             min="0"
             max={tx.amount}
             step="1"

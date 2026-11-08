@@ -79,6 +79,11 @@ export function formatAmount(amount: number): string {
   return Math.round(Math.abs(amount) || 0).toLocaleString('en-US');
 }
 
+/** Signed amount without a currency code (e.g. "12,500", "-300"), for table cells under a currency heading. */
+export function formatPlainAmount(amount: number): string {
+  return amount < 0 ? `-${formatAmount(amount)}` : formatAmount(amount);
+}
+
 /** Amount prefixed with the institution's currency code (e.g. "USD 12,500", "USD -300"). */
 export function formatCurrency(amount: number): string {
   const absVal = formatAmount(amount);
@@ -89,15 +94,16 @@ export function formatCurrency(amount: number): string {
 /**
  * The late fine that is actually applied to a voucher: the Fine line item(s)
  * present in its particulars (already rounded up), otherwise the voucher's
- * late-fee rate rounded up to its rounding multiple.
+ * late-fee rate rounded up to its rounding multiple. Vouchers store their own multiple;
+ * `fallbackMultiple` (the school's current setting) is only for a voucher that lacks one.
  */
-export function getAppliedFineAmount(voucher: FeeVoucher, defaultMultiple = 10): number {
+export function getAppliedFineAmount(voucher: FeeVoucher, fallbackMultiple: number): number {
   const fineLines = voucher.particulars.filter((p) => p.kind === 'Fine');
   const boundFine = fineLines.reduce((sum, p) => sum + p.amount, 0);
   if (boundFine > 0) {
     return boundFine;
   }
-  return roundUpToMultiple(voucher.lateFeeRate || 0, voucher.roundingMultiple ?? defaultMultiple);
+  return roundUpToMultiple(voucher.lateFeeRate || 0, voucher.roundingMultiple ?? fallbackMultiple);
 }
 
 /**
@@ -109,6 +115,14 @@ export function getAppliedFineAmount(voucher: FeeVoucher, defaultMultiple = 10):
 export function getEffectiveMultiple(roundingEnabled: boolean, configuredMultiple: number, storedMultiple?: number): number {
   if (storedMultiple && storedMultiple > 1) return storedMultiple;
   return roundingEnabled ? configuredMultiple : 1;
+}
+
+/**
+ * Registration-number order (ascending, natural): 720, 827, 1151, then codes such as BISE-F-104.
+ * The single comparator for the Reg # column, the voucher PDF export and voucher numbering.
+ */
+export function compareRegNo(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true });
 }
 
 export interface StudentAgeResult {
@@ -616,8 +630,8 @@ export function calculateStudentVoucherPreview(
   existingVouchers: FeeVoucher[],
   priorMonthRule: PriorMonthVoucherRule = 'strict',
   skippedMonthRule: SkippedMonthVoucherRule = 'warning',
-  roundingMultiple: number = 10,
-  transportRoundingMultiple: number = 10
+  roundingMultiple: number,
+  transportRoundingMultiple: number
 ): VoucherPreviewCalculation {
   const existingVoucher = existingVouchers.find(
     (v) => v.studentId === student.id && v.month === month && v.status !== 'Reversed'
@@ -1403,6 +1417,247 @@ export function getLockedMonthsTouched(
   return Array.from(touched).filter((m) => locked.has(m)).sort();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Voucher reissue: one calculation shared by the preview (before/after comparison) and the write.
+// ---------------------------------------------------------------------------------------------
+
+export interface ReissueInputs {
+  voucher: FeeVoucher;
+  vouchers: FeeVoucher[];
+  /** Only voucherId and fineAdded are read. */
+  transactions: { voucherId?: string; fineAdded?: number }[];
+  student: Student | undefined;
+  schoolClass: SchoolClass | undefined;
+  templates: FeeTemplate[];
+  assignments: TransportAssignment[];
+  stops: TransportStop[];
+  roundingEnabled: boolean;
+  roundingMultiple: number;
+  transportRoundingMultiple: number;
+  /**
+   * The month picked in the sidebar. The voucher of that month is rebuilt completely, as if it were
+   * being generated for the first time. A voucher of any other month keeps its own fee lines and only
+   * takes Flex 1-4 (and the previous balance) afresh. Omitted = rebuild completely.
+   */
+  activeMonth?: string;
+}
+
+const FLEX_KINDS: ParticularKind[] = ['Flex1', 'Flex2', 'Flex3', 'Flex4'];
+
+/**
+ * Historical reissue: keep the voucher's own lines (tuition, transport, fine, discount, ...), take the
+ * Flex 1-4 lines and the previous balance from a fresh build. Order follows the fresh build.
+ */
+export function mergeHistoricalParticulars(existing: VoucherItem[], fresh: VoucherItem[]): VoucherItem[] {
+  const fromFresh = (k: ParticularKind) => FLEX_KINDS.includes(k) || k === 'PreviousBalance';
+  const kept = existing.filter((p) => !fromFresh(p.kind));
+  const used = new Set<VoucherItem>();
+  const out: VoucherItem[] = [];
+  for (const p of fresh) {
+    if (fromFresh(p.kind)) {
+      out.push(p);
+      continue;
+    }
+    const own = kept.find((k) => k.kind === p.kind && !used.has(k));
+    if (own) {
+      used.add(own);
+      out.push(own);
+    }
+  }
+  // Lines the voucher has that the fresh build no longer produces stay where they were, at the end.
+  for (const k of kept) if (!used.has(k)) out.push(k);
+  return out;
+}
+
+export type ReissueComputation =
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      /** The voucher as stored now. */
+      before: FeeVoucher;
+      /** The voucher as it would be after the rebuild and chain recalculation. */
+      after: FeeVoucher;
+      /** The whole list after the rebuild (later vouchers recalculated). */
+      afterList: FeeVoucher[];
+      /** Vouchers whose values change (this one, plus any later ones the recalculation touches). */
+      changed: FeeVoucher[];
+      /** Identifies exactly what would be written; changes if anything in `changed` would differ. */
+      fingerprint: string;
+    };
+
+/** Small deterministic hash (FNV-1a) of a string, as hex. */
+function hashString(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16);
+}
+
+/**
+ * Rebuilds a voucher from the current fee settings (manual edits are replaced, payments are kept),
+ * recalculates the student's later vouchers, and reports what would change. Pure: it never writes.
+ * Month-lock and permission checks stay with the caller.
+ */
+export function computeReissue(input: ReissueInputs): ReissueComputation {
+  const { voucher, vouchers, transactions, student, schoolClass } = input;
+  if (voucher.status === 'Reversed') return { ok: false, error: 'This voucher is reversed and cannot be reissued.' };
+  if (voucher.status === 'Carried') {
+    return { ok: false, error: 'This voucher was carried forward. Undo the carry forward before reissuing it.' };
+  }
+  if (voucher.voucherType === 'Admission') {
+    return {
+      ok: false,
+      error: 'Admission vouchers use entered amounts and cannot be rebuilt from templates. Edit its items instead.',
+    };
+  }
+  if (transactions.some((t) => t.voucherId === voucher.id && Number(t.fineAdded) > 0)) {
+    return {
+      ok: false,
+      error: 'A payment on this voucher added a late fine. Reverse that collection before reissuing the voucher.',
+    };
+  }
+  if (!student) return { ok: false, error: 'Student not found.' };
+
+  const others = vouchers.filter((v) => v.id !== voucher.id);
+  const preview = calculateStudentVoucherPreview(
+    student,
+    schoolClass,
+    voucher.month,
+    input.templates,
+    input.assignments,
+    input.stops,
+    others,
+    'recalculate',
+    'allow',
+    input.roundingEnabled ? input.roundingMultiple : 1,
+    input.transportRoundingMultiple
+  );
+  if (preview.isBeforeFirstBillingMonth) {
+    return {
+      ok: false,
+      error: preview.firstBillingMonthBlockReason || "This month is before the student's first billing month.",
+    };
+  }
+
+  const mult = getEffectiveMultiple(input.roundingEnabled, input.roundingMultiple, voucher.roundingMultiple);
+  const historical = !!input.activeMonth && voucher.month !== input.activeMonth;
+  const particulars = historical
+    ? mergeHistoricalParticulars(voucher.particulars, preview.particulars)
+    : preview.particulars;
+  const grossTotal = historical
+    ? particulars.filter((p) => p.kind !== 'PreviousBalance' && p.kind !== 'Discount').reduce((a, p) => a + p.amount, 0)
+    : preview.grossTotal;
+  const discountTotal = historical
+    ? particulars.filter((p) => p.kind === 'Discount').reduce((a, p) => a + Math.abs(p.amount), 0)
+    : preview.discountTotal;
+  const netDue = historical
+    ? roundUpToMultiple(particulars.reduce((a, p) => a + p.amount, 0), input.roundingEnabled ? input.roundingMultiple : 1)
+    : preview.netDue;
+  const status: FeeVoucher['status'] =
+    voucher.amountPaid >= netDue && netDue > 0
+      ? 'Paid'
+      : voucher.amountPaid > 0
+      ? 'Partial'
+      : netDue <= 0
+      ? 'Paid'
+      : 'Issued';
+
+  const rebuilt: FeeVoucher = {
+    ...voucher,
+    particulars,
+    grossTotal,
+    discountTotal,
+    prevBalance: preview.prevBalance,
+    roundingMultiple: mult,
+    netDue,
+    status,
+  };
+
+  const afterList = recalculateVoucherChain(
+    vouchers.map((v) => (v.id === voucher.id ? rebuilt : v)),
+    [voucher.studentId],
+    { roundingEnabled: input.roundingEnabled, roundingMultiple: input.roundingMultiple },
+    { [voucher.studentId]: voucher.month }
+  );
+  const changed = getChangedVouchers(vouchers, afterList);
+  const after = afterList.find((v) => v.id === voucher.id) || rebuilt;
+  const fingerprint = hashString(
+    JSON.stringify(
+      changed
+        .map((v) => ({
+          id: v.id,
+          s: v.status,
+          n: v.netDue,
+          g: v.grossTotal,
+          d: v.discountTotal,
+          p: v.prevBalance,
+          m: v.roundingMultiple,
+          i: v.particulars.map((x) => [x.kind, x.label, x.amount]),
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id))
+    )
+  );
+  return { ok: true, before: voucher, after, afterList, changed, fingerprint };
+}
+
+/** What the Reissue confirmation shows: nothing is written to produce it. */
+export type ReissuePreview =
+  | { ok: false; error: string }
+  | { ok: true; before: FeeVoucher; after: FeeVoucher; fingerprint: string; hasChanges: boolean };
+
+export type ParticularDiffState = 'same' | 'changed' | 'added' | 'removed';
+export interface ParticularDiffRow {
+  label: string;
+  before?: number;
+  after?: number;
+  state: ParticularDiffState;
+}
+
+/**
+ * Lines up two sets of line items for a side-by-side view. Items match on kind + label (the n-th
+ * repeat of the same kind + label matches the n-th repeat). Order follows the "after" list; a removed
+ * line stays directly after the line that preceded it.
+ */
+export function diffParticulars(before: VoucherItem[], after: VoucherItem[]): ParticularDiffRow[] {
+  const keyed = (items: VoucherItem[]) => {
+    const seen = new Map<string, number>();
+    return items.map((item) => {
+      const base = `${item.kind}|${item.label}`;
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      return { item, key: `${base}|${n}` };
+    });
+  };
+  const b = keyed(before);
+  const a = keyed(after);
+  const afterByKey = new Map(a.map((x) => [x.key, x.item]));
+  const beforeKeys = new Set(b.map((x) => x.key));
+
+  const rows: { key: string; row: ParticularDiffRow }[] = b.map(({ item, key }) => {
+    const match = afterByKey.get(key);
+    if (!match) return { key, row: { label: item.label, before: item.amount, state: 'removed' } };
+    return {
+      key,
+      row: {
+        label: match.label,
+        before: item.amount,
+        after: match.amount,
+        state: item.amount === match.amount ? 'same' : 'changed',
+      },
+    };
+  });
+  a.forEach(({ item, key }, idx) => {
+    if (beforeKeys.has(key)) return;
+    const added: { key: string; row: ParticularDiffRow } = { key, row: { label: item.label, after: item.amount, state: 'added' } };
+    const prevKey = idx > 0 ? a[idx - 1].key : undefined;
+    const at = prevKey === undefined ? -1 : rows.findIndex((r) => r.key === prevKey);
+    rows.splice(at + 1, 0, added);
+  });
+  return rows.map((r) => r.row);
+}
+
 export interface CarryForwardOptions {
   voucherId: string;
   targetMonth: string;
@@ -1467,7 +1722,7 @@ export function applyCarryForward(list: FeeVoucher[], opts: CarryForwardOptions)
 
   const fineApplied = opts.addLateFine
     ? roundUpToMultiple(
-        opts.customFineAmount !== undefined ? opts.customFineAmount : voucher.lateFeeRate || opts.defaultLateFeeRate,
+        opts.customFineAmount !== undefined ? opts.customFineAmount : voucher.lateFeeRate ?? opts.defaultLateFeeRate,
         targetMult
       )
     : 0;
@@ -1565,6 +1820,55 @@ export function applyCarryForward(list: FeeVoucher[], opts: CarryForwardOptions)
   updated = recalculateVoucherChain(updated, [voucher.studentId], policy, targetMonth);
 
   return { ok: true, list: updated, outstandingBalance, fineApplied, createdVoucherId };
+}
+
+export interface UndoCarryForwardResult {
+  ok: boolean;
+  error?: string;
+  /** The restored voucher (undefined when not ok). */
+  voucher?: FeeVoucher;
+  list: FeeVoucher[];
+}
+
+/**
+ * Reverts one carried voucher and returns the updated list (input not mutated).
+ * Rules (shared by the server's atomic undo so the checks live in one place):
+ *  - the voucher must be in 'Carried' status;
+ *  - no later, non-reversed voucher of the same student may exist (the carried
+ *    balance would already be folded into it);
+ *  - the voucher goes back to Issued, or Partial when something was already paid,
+ *    and its carry-forward month / carried late fine are cleared.
+ * With no later voucher, nothing downstream needs recalculating and earlier
+ * vouchers are never touched, so an earlier overpaid / advance-credit voucher is
+ * irrelevant to the undo.
+ */
+export function applyUndoCarryForward(list: FeeVoucher[], voucherId: string): UndoCarryForwardResult {
+  const voucher = list.find((v) => v.id === voucherId);
+  if (!voucher) return { ok: false, error: 'Voucher not found.', list };
+  if (voucher.status !== 'Carried') {
+    return {
+      ok: false,
+      error: `Voucher ${voucher.voucherNo} is not in 'Carried' status and cannot be undone.`,
+      list,
+    };
+  }
+  const hasDownstream = list.some(
+    (v) => v.studentId === voucher.studentId && v.id !== voucher.id && v.status !== 'Reversed' && v.month > voucher.month
+  );
+  if (hasDownstream) {
+    return {
+      ok: false,
+      error: `Cannot undo voucher ${voucher.voucherNo}: a subsequent voucher already exists for this student.`,
+      list,
+    };
+  }
+  const restored: FeeVoucher = {
+    ...voucher,
+    status: ((voucher.amountPaid || 0) > 0 ? 'Partial' : 'Issued') as VoucherStatus,
+    carryForwardMonth: undefined,
+    carriedLateFine: undefined,
+  };
+  return { ok: true, voucher: restored, list: list.map((v) => (v.id === voucherId ? restored : v)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1711,4 +2015,23 @@ export function buildLatestVoucherMap(vouchers: FeeVoucher[]): Map<string, FeeVo
     if (!cur || v.month > cur.month) latest.set(v.studentId, v);
   }
   return latest;
+}
+
+/**
+ * A student or class template stores Flex 1-4 always, and any other row only when it really differs from
+ * what it would inherit (class fee, global rate, student discount). A copy of an inherited value would hide
+ * later changes to it.
+ */
+export function shouldStoreTemplateRow(item: {
+  kind: ParticularKind;
+  label: string;
+  defaultAmount: number | string;
+  inheritedAmount?: number;
+  inheritedLabel?: string;
+}): boolean {
+  if (FLEX_KINDS.includes(item.kind)) return true;
+  if (item.inheritedAmount === undefined) return true;
+  const amount = Math.max(0, Number(item.defaultAmount) || 0);
+  const labelChanged = item.label.trim() !== '' && item.label.trim() !== (item.inheritedLabel ?? '').trim();
+  return amount !== item.inheritedAmount || labelChanged;
 }

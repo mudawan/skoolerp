@@ -19,7 +19,7 @@ import {
   VoucherCopyType,
   VoucherDeletionResolution,
 } from '../types';
-import { formatCurrency, formatMonthName, getMonthPickerWindow, mergeWithDataMonths, getCurrencyCode } from '../utils/feeMath';
+import { formatCurrency, formatMonthName, getMonthPickerWindow, mergeWithDataMonths, getCurrencyCode, shouldStoreTemplateRow } from '../utils/feeMath';
 import { parseCsvLine, detectCsvDelimiter } from '../utils/csv';
 import { mapTemplateCsvHeader, TEMPLATE_CSV } from '../utils/csvHeaders';
 import { ConfirmModal } from './ConfirmModal';
@@ -82,6 +82,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { NumericInput } from './NumericInput';
 
 export interface SettingsViewProps {
   initialSubTab?: 'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'cleanup' | 'monthEnd' | 'database';
@@ -666,6 +667,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       label: string;
       defaultAmount: number | string;
       isOverridden: boolean;
+      /** What this row would be without an override of its own. Saving drops rows equal to it. */
+      inheritedAmount?: number;
+      inheritedLabel?: string;
     }>
   >([]);
 
@@ -676,6 +680,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       label: string;
       defaultAmount: number | string;
       isOverridden: boolean;
+      /** What this row would be without an override of its own. Saving drops rows equal to it. */
+      inheritedAmount?: number;
+      inheritedLabel?: string;
     }>
   >([]);
 
@@ -770,33 +777,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
 
     const isAll = effectiveTemplateMonth === 'all';
-    const specificClassOverrides = !isAll
-      ? templates.filter((t) => !t.studentId && t.classId === selectedClass.id && t.month === effectiveTemplateMonth)
-      : [];
-    const hasSpecificClassOverride = specificClassOverrides.length > 0;
-    const allMonthsClassOverrides = templates.filter(
-      (t) => !t.studentId && t.classId === selectedClass.id && (!t.month || t.month === 'all')
-    );
-    const classOverridesToUse = hasSpecificClassOverride ? specificClassOverrides : allMonthsClassOverrides;
+    // Per row: this month's class override, else the all-months one (month wins, row by row).
+    const classMonthTpl = (kind: ParticularKind) =>
+      isAll ? undefined : templates.find((t) => !t.studentId && t.classId === selectedClass.id && t.kind === kind && t.month === effectiveTemplateMonth);
+    const classAllTpl = (kind: ParticularKind) =>
+      templates.find((t) => !t.studentId && t.classId === selectedClass.id && t.kind === kind && (!t.month || t.month === 'all'));
 
     const items = rosterState.map((r) => {
-      const override = classOverridesToUse.find((o) => o.kind === r.kind);
-      const isOverridden = !!override;
-      let defaultAmount = 0;
-
-      if (override && override.defaultAmount !== undefined) {
-        defaultAmount = override.defaultAmount;
-      } else if (r.kind === 'Tuition') {
-        defaultAmount = selectedClass.monthlyFee || 0;
-      } else {
-        defaultAmount = r.defaultAmount || 0;
-      }
-
+      const own = classMonthTpl(r.kind) ?? (isAll ? classAllTpl(r.kind) : undefined);
+      const inheritedTpl = isAll ? undefined : classAllTpl(r.kind);
+      const baseAmount = r.kind === 'Tuition' ? selectedClass.monthlyFee || 0 : r.defaultAmount || 0;
+      const inheritedAmount = inheritedTpl?.defaultAmount !== undefined ? inheritedTpl.defaultAmount : baseAmount;
+      const inheritedLabel = inheritedTpl?.label || r.label;
       return {
         kind: r.kind,
-        label: override?.label || r.label,
-        defaultAmount,
-        isOverridden,
+        label: own?.label || inheritedLabel,
+        defaultAmount: own?.defaultAmount !== undefined ? own.defaultAmount : inheritedAmount,
+        isOverridden: !!own,
+        inheritedAmount,
+        inheritedLabel,
       };
     });
 
@@ -813,51 +812,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
 
     const isAll = effectiveTemplateMonth === 'all';
-    const specificStudentOverrides = !isAll
-      ? templates.filter((t) => t.studentId === selectedStudent.id && t.month === effectiveTemplateMonth)
-      : [];
-    const hasSpecificStudentOverride = specificStudentOverrides.length > 0;
-    const allMonthsStudentOverrides = templates.filter(
-      (t) => t.studentId === selectedStudent.id && (!t.month || t.month === 'all')
-    );
-    const studentOverridesToUse = hasSpecificStudentOverride ? specificStudentOverrides : allMonthsStudentOverrides;
-
-    const specificClassOverrides = !isAll
-      ? templates.filter(
-          (t) => !t.studentId && t.classId === selectedStudent.classId && t.month === effectiveTemplateMonth
-        )
-      : [];
-    const hasSpecificClassOverride = specificClassOverrides.length > 0;
-    const allMonthsClassOverrides = templates.filter(
-      (t) => !t.studentId && t.classId === selectedStudent.classId && (!t.month || t.month === 'all')
-    );
-    const classOverridesToUse = hasSpecificClassOverride ? specificClassOverrides : allMonthsClassOverrides;
+    const stuMonthTpl = (kind: ParticularKind) =>
+      isAll ? undefined : templates.find((t) => t.studentId === selectedStudent.id && t.kind === kind && t.month === effectiveTemplateMonth);
+    const stuAllTpl = (kind: ParticularKind) =>
+      templates.find((t) => t.studentId === selectedStudent.id && t.kind === kind && (!t.month || t.month === 'all'));
+    const clsMonthTpl = (kind: ParticularKind) =>
+      isAll ? undefined : templates.find((t) => !t.studentId && t.classId === selectedStudent.classId && t.kind === kind && t.month === effectiveTemplateMonth);
+    const clsAllTpl = (kind: ParticularKind) =>
+      templates.find((t) => !t.studentId && t.classId === selectedStudent.classId && t.kind === kind && (!t.month || t.month === 'all'));
 
     const sClass = classes.find((c) => c.id === selectedStudent.classId);
 
     const items = rosterState.map((r) => {
-      const studentOverride = studentOverridesToUse.find((o) => o.kind === r.kind);
-      const classOverride = classOverridesToUse.find((o) => o.kind === r.kind);
-      const isOverridden = !!studentOverride;
-      let defaultAmount = 0;
-
-      if (studentOverride && studentOverride.defaultAmount !== undefined) {
-        defaultAmount = studentOverride.defaultAmount;
-      } else if (classOverride && classOverride.defaultAmount !== undefined) {
-        defaultAmount = classOverride.defaultAmount;
-      } else if (r.kind === 'Tuition') {
-        defaultAmount = sClass?.monthlyFee || 0;
-      } else if (r.kind === 'Discount') {
-        defaultAmount = selectedStudent.monthlyDiscount || 0;
-      } else {
-        defaultAmount = r.defaultAmount || 0;
-      }
-
+      const own = stuMonthTpl(r.kind) ?? (isAll ? stuAllTpl(r.kind) : undefined);
+      // What the row would be with no override of its own: student all-months, then class, then the base value.
+      const inheritedTpl = (isAll ? undefined : stuAllTpl(r.kind)) ?? clsMonthTpl(r.kind) ?? clsAllTpl(r.kind);
+      const baseAmount =
+        r.kind === 'Tuition'
+          ? sClass?.monthlyFee || 0
+          : r.kind === 'Discount'
+          ? selectedStudent.monthlyDiscount || 0
+          : r.defaultAmount || 0;
+      const inheritedAmount = inheritedTpl?.defaultAmount !== undefined ? inheritedTpl.defaultAmount : baseAmount;
+      const inheritedLabel = inheritedTpl?.label || r.label;
       return {
         kind: r.kind,
-        label: studentOverride?.label || classOverride?.label || r.label,
-        defaultAmount,
-        isOverridden,
+        label: own?.label || inheritedLabel,
+        defaultAmount: own?.defaultAmount !== undefined ? own.defaultAmount : inheritedAmount,
+        isOverridden: !!own,
+        inheritedAmount,
+        inheritedLabel,
       };
     });
 
@@ -896,7 +880,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const saveClassRoster = async () => {
     if (!selectedClassId || !selectedClass) return;
 
-    const itemsToSave = classRosterState.map((item, idx) => {
+    const itemsToSave = classRosterState.filter(shouldStoreTemplateRow).map((item, idx) => {
       const globalItem = rosterState.find((r) => r.kind === item.kind);
       return {
         kind: item.kind,
@@ -955,7 +939,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const saveStudentRoster = async () => {
     if (!selectedStudentId || !selectedStudent) return;
 
-    const itemsToSave = studentRosterState.map((item, idx) => {
+    const itemsToSave = studentRosterState.filter(shouldStoreTemplateRow).map((item, idx) => {
       const globalItem = rosterState.find((r) => r.kind === item.kind);
       return {
         kind: item.kind,
@@ -3150,8 +3134,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <td className="p-3 text-right">
                             {isFlexField ? (
                               <div className="inline-flex items-center">
-                                <input
-                                  type="number"
+                                <NumericInput
+                                  allowNegative
                                   value={currentAmount === 0 ? '0' : (currentAmount ?? '')}
                                   onWheel={(e) => (e.target as HTMLElement).blur()}
                                   onChange={(e) => {

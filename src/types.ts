@@ -241,7 +241,7 @@ export interface FeeVoucher {
   grossTotal: number;
   discountTotal: number;
   prevBalance: number; // Can be negative if student has advance
-  lateFeeRate: number; // e.g. 200 / 500
+  lateFeeRate: number; // late fine applied after the due date; 0 = no late fine
   roundingMultiple?: number; // The "round net due up to nearest multiple" setting used when this voucher's netDue was computed
   netDue: number;
   amountPaid: number;

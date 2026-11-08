@@ -1,6 +1,7 @@
 import React from 'react';
 import { TransportBus } from '../../types';
 import { X, Bus, AlertCircle } from 'lucide-react';
+import { NumericInput } from '../NumericInput';
 
 export interface BusFormData {
   busNumber: string;
@@ -145,8 +146,8 @@ export const BusModal: React.FC<BusModalProps> = ({
           <div className="grid grid-cols-2 gap-3 items-end">
             <div>
               <label className="block font-bold text-slate-700 mb-1">Sort Position #</label>
-              <input
-                type="number"
+              <NumericInput
+
                 min="1"
                 value={busData.sortOrder}
                 onChange={(e) => set('sortOrder', Number(e.target.value))}

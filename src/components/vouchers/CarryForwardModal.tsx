@@ -2,6 +2,7 @@ import React from 'react';
 import { FeeVoucher } from '../../types';
 import { formatCurrency, formatMonthName, getCurrencyCode } from '../../utils/feeMath';
 import { ArrowRight, X } from 'lucide-react';
+import { NumericInput } from '../NumericInput';
 
 export interface CarryModalState {
   isOpen: boolean;
@@ -75,8 +76,8 @@ export const CarryForwardModal: React.FC<CarryForwardModalProps> = ({
 
           <div className="flex items-center gap-1.5 shrink-0">
             <span className={`text-[11px] font-bold ${addLateFine ? 'text-amber-800' : 'text-slate-400'}`}>{getCurrencyCode()}</span>
-            <input
-              type="number"
+            <NumericInput
+
               min="0"
               disabled={!addLateFine}
               value={carryFineAmount}

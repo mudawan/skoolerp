@@ -2,6 +2,7 @@ import { getCurrencyCode } from '../../utils/feeMath';
 import React from 'react';
 import { TransportStop } from '../../types';
 import { X, MapPin, AlertCircle } from 'lucide-react';
+import { NumericInput } from '../NumericInput';
 
 export interface StopFormData {
   name: string;
@@ -108,8 +109,8 @@ export const StopModal: React.FC<StopModalProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block font-bold text-slate-700 mb-1">Monthly Fare ({getCurrencyCode()}) *</label>
-              <input
-                type="number"
+              <NumericInput
+
                 required
                 min="0"
                 value={stopData.monthlyFare}
@@ -120,8 +121,8 @@ export const StopModal: React.FC<StopModalProps> = ({
             </div>
             <div>
               <label className="block font-bold text-slate-700 mb-1">Sort Position #</label>
-              <input
-                type="number"
+              <NumericInput
+
                 min="1"
                 value={stopData.sortOrder}
                 onChange={(e) => set('sortOrder', Number(e.target.value))}

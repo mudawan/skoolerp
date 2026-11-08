@@ -62,6 +62,9 @@ export interface UserModalProps {
   onSave: (data: UserModalSaveData) => Promise<void> | void;
 }
 
+// Shown under "Standard Roles" in the account dropdown; every other preset is a specialty preset.
+const STANDARD_PRESET_IDS = ['admin', 'accountant', 'auditor'];
+
 export const UserModal: React.FC<UserModalProps> = ({
   isOpen,
   user,
@@ -643,14 +646,18 @@ Login portal: Sign in using this School / Institution Code, username, and passwo
                         </option>
                       )}
                       <optgroup label="Standard Roles">
-                        <option value="admin">Administrator (Full Access - All {totalCount} Privileges)</option>
-                        <option value="accountant">Fee Accountant / Billing Officer (Invoicing & Operations - 20 Privileges)</option>
-                        <option value="auditor">Internal Auditor / Inspector (Read-Only Audit - 11 Privileges)</option>
+                        {SPECIALTY_PRESETS.filter((p) => STANDARD_PRESET_IDS.includes(p.id)).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.badge} - {p.id === 'admin' ? `All ${totalCount}` : p.permissions.length} Privileges)
+                          </option>
+                        ))}
                       </optgroup>
                       <optgroup label="Specialty Presets">
-                        <option value="cashier">Cashier / Counter Desk (Collections Only - 5 Privileges)</option>
-                        <option value="admissions">Admissions & Registrar (Student Records - 7 Privileges)</option>
-                        <option value="transport_manager">Transport Fleet Coordinator (Fleet & Routes - 4 Privileges)</option>
+                        {SPECIALTY_PRESETS.filter((p) => !STANDARD_PRESET_IDS.includes(p.id)).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.badge} - {p.permissions.length} Privileges)
+                          </option>
+                        ))}
                       </optgroup>
                     </select>
                     <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-slate-400">

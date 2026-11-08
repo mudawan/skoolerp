@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { FeeVoucher, VoucherCopyType } from '../types';
-import { formatCurrency, formatMonthName } from '../utils/feeMath';
+import { compareRegNo, formatCurrency, formatMonthName } from '../utils/feeMath';
 import { exportSingleCombinedPdf, exportZipIndividualPdfs } from '../utils/pdfGenerator';
 import {
   Archive,
@@ -38,6 +38,12 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
     voucherDefaultCopies,
   } = useApp();
 
+  // PDF pages are always in ascending registration-number order, whatever order the list arrived in.
+  const studentById = new Map(students.map((s) => [s.id, s]));
+  const orderedVouchers = [...vouchers].sort((a, b) =>
+    compareRegNo(studentById.get(a.studentId)?.regNo ?? '', studentById.get(b.studentId)?.regNo ?? '')
+  );
+
   const [exportMode, setExportMode] = useState<'single_pdf' | 'zip_pdfs'>('single_pdf');
   const [isExporting, setIsExporting] = useState(false);
   const [selectedCopies, setSelectedCopies] = useState<VoucherCopyType[]>(
@@ -69,11 +75,11 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
 
       if (exportMode === 'single_pdf') {
         const filename = `${defaultFilenameBase}.pdf`;
-        await exportSingleCombinedPdf(vouchers, context, filename);
+        await exportSingleCombinedPdf(orderedVouchers, context, filename);
         if (onSuccess) onSuccess(`Successfully exported ${vouchers.length} voucher(s) as ${filename}!`);
       } else {
         const zipFilename = `${defaultFilenameBase}_Individual.zip`;
-        await exportZipIndividualPdfs(vouchers, context, zipFilename);
+        await exportZipIndividualPdfs(orderedVouchers, context, zipFilename);
         if (onSuccess) onSuccess(`Successfully created ZIP archive containing ${vouchers.length} individual voucher PDF(s)!`);
       }
 

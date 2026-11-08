@@ -59,7 +59,7 @@ import {
   ROLE_PRESET_PERMISSIONS,
   getEffectiveRole,
 } from '../utils/permissions';
-import { calculateStudentVoucherPreview, formatMonthName, getCurrentMonthString, getDaysInMonth, getEffectiveMultiple, getNextMonthString, getPreviousMonthString, roundUpToMultiple, recalculateVoucherChain, reverseCollectionPayments, getChangedVouchers, getLockedMonthsTouched, formatLockedImpactMessage, VoucherPreviewCalculation, normalizeDateToISO, normalizeNationalId, formatCurrency, DEFAULT_CURRENCY, setActiveCurrency } from '../utils/feeMath';
+import { calculateStudentVoucherPreview, computeReissue, ReissuePreview, formatMonthName, getCurrentMonthString, getDaysInMonth, getEffectiveMultiple, getNextMonthString, getPreviousMonthString, roundUpToMultiple, recalculateVoucherChain, reverseCollectionPayments, getChangedVouchers, getLockedMonthsTouched, formatLockedImpactMessage, VoucherPreviewCalculation, normalizeDateToISO, normalizeNationalId, formatCurrency, DEFAULT_CURRENCY, setActiveCurrency } from '../utils/feeMath';
 import { reconcileFamiliesAndStudents } from '../utils/familyReconcile';
 import {
   fetchServerState,
@@ -82,6 +82,7 @@ import {
   apiGetPreferences,
   apiSavePreferences,
   apiCarryForwardBatch,
+  apiUndoCarryForwardBatch,
   apiVoucherBatchUpdate,
   apiFetchHistory,
   apiFetchAllFinancialIds,
@@ -308,11 +309,24 @@ interface AppContextType {
     date?: string,
     updatedParticulars?: VoucherItem[]
   ) => Promise<{ success: boolean; transaction?: PaymentTransaction; voucher?: FeeVoucher; error?: string }>;
+  /**
+   * Scan & Collect: records the scanned vouchers in ONE all-or-nothing server call. Each row pays the voucher's
+   * remaining balance plus the operator's fine (added to the voucher's Fine line). No rounding at collection.
+   */
+  collectScannedVouchers: (
+    rows: { voucherId: string; fine: number; date: string; paymentMode: PaymentTransaction['paymentMode'] }[],
+  ) => Promise<{ success: boolean; count?: number; total?: number; error?: string }>;
   updateVoucherParticulars: (
     voucherId: string,
     updatedParticulars: VoucherItem[]
   ) => Promise<{ success: boolean; voucher?: FeeVoucher; error?: string }>;
-  reissueVoucher: (voucherId: string) => Promise<{ success: boolean; voucher?: FeeVoucher; changedCount?: number; error?: string }>;
+  /** Read-only before/after of a reissue; nothing is written. */
+  previewReissue: (voucherId: string) => ReissuePreview;
+  /** `expectedFingerprint` (from previewReissue) makes the write refuse if the result would now differ. */
+  reissueVoucher: (
+    voucherId: string,
+    expectedFingerprint?: string
+  ) => Promise<{ success: boolean; voucher?: FeeVoucher; changedCount?: number; error?: string }>;
   bulkCsvCollection: (
     rows: {
       regNo?: string;
@@ -336,6 +350,8 @@ interface AppContextType {
     perVoucherFines?: Record<string, number>
   ) => Promise<{ success: boolean; successCount: number; errors: string[] }>;
   undoCarryForwardVoucher: (voucherId: string) => Promise<{ success: boolean; error?: string }>;
+  /** Atomic: all vouchers are restored in one server transaction, or none are. */
+  undoCarryForwardVouchers: (voucherIds: string[]) => Promise<{ success: boolean; count?: number; error?: string }>;
   /** True while any voucher or collection write is waiting for the server. */
   financialSaving: boolean;
   defaultLateFeeRate: number;
@@ -696,7 +712,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setSessionTimeoutMinutes = (v: any): Promise<{ success: boolean; error?: string }> => savePolicySettings({ sessionTimeoutMinutes: v });
 
-  const [defaultLateFeeRate, setDefaultLateFeeRateState] = useState<number>(500);
+  // Single source of the late-fine default: 0 = no late fine until a school configures a rate.
+  const [defaultLateFeeRate, setDefaultLateFeeRateState] = useState<number>(0);
 
   const setDefaultLateFeeRate = (v: any): Promise<{ success: boolean; error?: string }> => savePolicySettings({ defaultLateFeeRate: v });
 
@@ -3796,85 +3813,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // recorded payments, and re-derive its status. Later vouchers are recalculated
   // once, starting at this month and stopping as soon as balances stop changing.
   // Refused up front if any locked month would change.
-  const reissueVoucher = (
-    voucherId: string
-  ): Promise<{ success: boolean; voucher?: FeeVoucher; changedCount?: number; error?: string }> =>
-    runFinancialWrite('Voucher reissue', async () => {
+  // Shared by the preview and the real reissue: permission, month lock, then the pure rebuild.
+  const prepareReissue = (voucherId: string) => {
     const vouchers = vouchersRef.current;
     const transactions = transactionsRef.current;
     const perm = ensureMutationAllowed('Voucher reissue');
-    if (!perm.allowed) return { success: false, error: perm.error };
+    if (!perm.allowed) return { error: perm.error || 'Not allowed.' };
     if (!hasPermission('fees.generate')) {
-      return { success: false, error: 'Unauthorized: insufficient permissions to reissue vouchers.' };
+      return { error: 'Unauthorized: insufficient permissions to reissue vouchers.' };
     }
-
     const voucher = vouchers.find((v) => v.id === voucherId);
-    if (!voucher) return { success: false, error: 'Voucher not found' };
+    if (!voucher) return { error: 'Voucher not found' };
     if (isMonthLocked(voucher.month)) {
-      return { success: false, error: `Fee books for ${formatMonthName(voucher.month)} are locked. Ask an Admin to unlock the month first.` };
+      return { error: `Fee books for ${formatMonthName(voucher.month)} are locked. Ask an Admin to unlock the month first.` };
     }
-    if (voucher.status === 'Reversed') return { success: false, error: 'This voucher is reversed and cannot be reissued.' };
-    if (voucher.status === 'Carried') {
-      return { success: false, error: 'This voucher was carried forward. Undo the carry forward before reissuing it.' };
-    }
-    if (voucher.voucherType === 'Admission') {
-      return { success: false, error: 'Admission vouchers use entered amounts and cannot be rebuilt from templates. Edit its items instead.' };
-    }
-    if (transactions.some((t) => t.voucherId === voucher.id && Number(t.fineAdded) > 0)) {
-      return { success: false, error: 'A payment on this voucher added a late fine. Reverse that collection before reissuing the voucher.' };
-    }
-
     const student = students.find((s) => s.id === voucher.studentId);
-    if (!student) return { success: false, error: 'Student not found.' };
-    const cls = classes.find((c) => c.id === student.classId);
-
-    const others = vouchers.filter((v) => v.id !== voucherId);
-    const preview = calculateStudentVoucherPreview(
+    const computed = computeReissue({
+      voucher,
+      vouchers,
+      transactions,
       student,
-      cls,
-      voucher.month,
+      schoolClass: student ? classes.find((c) => c.id === student.classId) : undefined,
       templates,
-      transportAssignments,
+      assignments: transportAssignments,
       stops,
-      others,
-      'recalculate',
-      'allow',
-      roundingEnabled ? roundingMultiple : 1,
-      transportRoundingMultiple
-    );
-    if (preview.isBeforeFirstBillingMonth) {
-      return { success: false, error: preview.firstBillingMonthBlockReason || 'This month is before the student\'s first billing month.' };
-    }
+      roundingEnabled,
+      roundingMultiple,
+      transportRoundingMultiple,
+      activeMonth,
+    });
+    if ('error' in computed) return { error: computed.error };
+    const lockedHit = getLockedMonthsTouched(vouchers, computed.afterList, lockedMonths);
+    if (lockedHit.length > 0) return { error: formatLockedImpactMessage(lockedHit, 'reissue') };
+    return { vouchers, voucher, computed };
+  };
 
-    const mult = getEffectiveMultiple(roundingEnabled, roundingMultiple, voucher.roundingMultiple);
-    const netDue = preview.netDue;
-    const status: FeeVoucher['status'] =
-      voucher.amountPaid >= netDue && netDue > 0 ? 'Paid' : voucher.amountPaid > 0 ? 'Partial' : netDue <= 0 ? 'Paid' : 'Issued';
-
-    const rebuilt: FeeVoucher = {
-      ...voucher,
-      particulars: preview.particulars,
-      grossTotal: preview.grossTotal,
-      discountTotal: preview.discountTotal,
-      prevBalance: preview.prevBalance,
-      roundingMultiple: mult,
-      netDue,
-      status,
+  // Read-only: what Reissue would do, for the before/after confirmation. Nothing is written.
+  const previewReissue = (voucherId: string): ReissuePreview => {
+    const prepared = prepareReissue(voucherId);
+    if ('error' in prepared) return { ok: false, error: prepared.error };
+    const { computed } = prepared;
+    return {
+      ok: true,
+      before: computed.before,
+      after: computed.after,
+      fingerprint: computed.fingerprint,
+      hasChanges: computed.changed.length > 0,
     };
+  };
 
-    // One recalculation from this month on (stops when balances stop changing).
-    const afterList = recalculateVouchersSequence(
-      vouchers.map((v) => (v.id === voucherId ? rebuilt : v)),
-      [voucher.studentId],
-      { [voucher.studentId]: voucher.month }
-    );
+  const reissueVoucher = (
+    voucherId: string,
+    expectedFingerprint?: string
+  ): Promise<{ success: boolean; voucher?: FeeVoucher; changedCount?: number; error?: string }> =>
+    runFinancialWrite('Voucher reissue', async () => {
+    const prepared = prepareReissue(voucherId);
+    if ('error' in prepared) return { success: false, error: prepared.error };
+    const { vouchers, voucher, computed } = prepared;
 
-    const lockedHit = getLockedMonthsTouched(vouchers, afterList, lockedMonths);
-    if (lockedHit.length > 0) {
-      return { success: false, error: formatLockedImpactMessage(lockedHit, 'reissue') };
+    // The confirmation showed a specific result; refuse if the data moved since then.
+    if (expectedFingerprint && expectedFingerprint !== computed.fingerprint) {
+      return { success: false, error: 'The voucher or the fee settings changed since the preview. Open Reissue again to review the new result.' };
     }
 
-    const changed = getChangedVouchers(vouchers, afterList);
+    const changed = computed.changed;
     if (changed.length === 0) {
       return { success: true, voucher, changedCount: 0 };
     }
@@ -3894,10 +3896,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setVouchers(next);
     }
 
-    const final = afterList.find((v) => v.id === voucherId) || rebuilt;
-
-
-    return { success: true, voucher: final, changedCount: changed.length };
+    return { success: true, voucher: computed.after, changedCount: changed.length };
     });
 
   // Update Voucher Particulars & Recalculate Totals
@@ -4201,6 +4200,117 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
 
     return { success: true, transaction: savedTxn, voucher: vouchersRef.current.find((v) => v.id === voucherId) };
+    });
+
+  // Scan & Collect: one all-or-nothing collection for the scanned vouchers. Every row pays the voucher's
+  // remaining balance (already rounded when the voucher was issued) plus the operator's fine, exactly as typed.
+  const collectScannedVouchers = (
+    rows: { voucherId: string; fine: number; date: string; paymentMode: PaymentTransaction['paymentMode'] }[]
+  ): Promise<{ success: boolean; count?: number; total?: number; error?: string }> =>
+    runFinancialWrite('Scan & Collect payments', async () => {
+    const perm = ensureMutationAllowed('Payment collection');
+    if (!perm.allowed) return { success: false, error: perm.error };
+    if (!hasPermission('fees.collect')) {
+      return { success: false, error: 'Unauthorized: insufficient permissions to record collections.' };
+    }
+    if (!rows || rows.length === 0) return { success: false, error: 'Nothing to collect.' };
+    if (rows.some((r) => !/^\d{4}-\d{2}-\d{2}$/.test(r.date))) return { success: false, error: 'Choose a valid collection date for every voucher.' };
+    // One collection session holds the batch; like the bulk CSV import, it takes the date of the first voucher.
+    // Each payment keeps its own date and mode.
+    const date = rows[0].date;
+
+    const vouchers = vouchersRef.current;
+    const seen = new Set<string>();
+    const stamp = Date.now();
+    const newTxns: PaymentTransaction[] = [];
+    let total = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const voucher = vouchers.find((v) => v.id === row.voucherId);
+      if (!voucher) return { success: false, error: 'A scanned voucher was not found. Nothing was recorded.' };
+      const label = voucher.voucherNo;
+      if (seen.has(voucher.id)) return { success: false, error: `Voucher ${label} is in the list twice. Nothing was recorded.` };
+      seen.add(voucher.id);
+      if (isMonthLocked(voucher.month)) {
+        return { success: false, error: `Fee books for ${formatMonthName(voucher.month)} are locked (${label}). Nothing was recorded.` };
+      }
+      if (voucher.status === 'Reversed') return { success: false, error: `Voucher ${label} was reversed. Nothing was recorded.` };
+      if (voucher.status === 'Carried') return { success: false, error: `Voucher ${label} was carried forward. Nothing was recorded.` };
+      if (vouchers.some((v) => v.studentId === voucher.studentId && v.status !== 'Reversed' && v.month > voucher.month)) {
+        return { success: false, error: `Voucher ${label} is not the student's latest voucher. Nothing was recorded.` };
+      }
+      const fine = Number(row.fine) || 0;
+      if (fine < 0) return { success: false, error: `The fine for ${label} cannot be negative. Nothing was recorded.` };
+      const remaining = Math.max(0, voucher.netDue - voucher.amountPaid);
+      if (remaining <= 0) return { success: false, error: `Voucher ${label} has nothing left to pay. Nothing was recorded.` };
+      const amount = remaining + fine;
+      total += amount;
+      newTxns.push({
+        id: `txn-scan-${stamp}-${i}`,
+        txnNo: pendingDocumentNumber(),
+        collectionId: `col-scan-${stamp}`,
+        voucherId: voucher.id,
+        studentId: voucher.studentId,
+        month: voucher.month,
+        amount,
+        fineAdded: fine > 0 ? fine : undefined,
+        paymentMode: row.paymentMode,
+        notes: `Scan collection for ${label}`,
+        date: row.date,
+      } as PaymentTransaction);
+    }
+
+    const collectionId = `col-scan-${stamp}`;
+    const note = `Scan collection (${newTxns.length} voucher${newTxns.length === 1 ? '' : 's'})`;
+    const newCollection: FeeCollection = {
+      id: collectionId,
+      collectionNo: pendingDocumentNumber(),
+      date,
+      totalAmount: total,
+      transactionCount: newTxns.length,
+      notes: note,
+      isBulkImport: false,
+    };
+
+    const confirmed = await apiReceiveCollection({
+      collectionId,
+      payments: newTxns.map((t) => ({
+        id: t.id,
+        transactionId: t.id,
+        voucherId: t.voucherId,
+        amount: t.amount,
+        paymentMode: t.paymentMode,
+        notes: t.notes,
+        date: t.date,
+        fineAdded: t.fineAdded,
+      })),
+      collectionNotes: note,
+      date,
+    });
+    if (!confirmed.success) {
+      return {
+        success: false,
+        fromServer: true,
+        error: confirmed.error || 'The server did not accept the payments. Nothing was recorded.',
+      };
+    }
+    const adopted = adoptConfirmedCollection(confirmed, newCollection, newTxns);
+    const fineTxns = adopted.transactions.filter((t) => t.fineAdded && t.fineAdded > 0);
+    if (fineTxns.length > 0) {
+      const totalFine = fineTxns.reduce((sum, t) => sum + (t.fineAdded || 0), 0);
+      logAuditEvent({
+        actionType: 'fine_modification',
+        actionTitle: 'Late Fines Added at Scan Collection',
+        description: `Added ${formatCurrency(totalFine)} in late fines across ${fineTxns.length} voucher(s) while scanning collections.`,
+        module: 'Collections',
+        targetId: adopted.collection.collectionNo,
+        targetLabel: `${fineTxns.length} fine entries`,
+        month: adopted.transactions[0]?.month,
+        amount: totalFine,
+        metadata: { collectionNo: adopted.collection.collectionNo, fineRecordsCount: fineTxns.length, totalFineAmount: totalFine },
+      });
+    }
+    return { success: true, count: adopted.transactions.length, total };
     });
 
   // Bulk CSV Collection
@@ -4589,98 +4699,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  const undoCarryForwardVoucher = (
-    voucherId: string
-  ): Promise<{ success: boolean; error?: string }> =>
+  const undoCarryForwardVouchers = (
+    voucherIds: string[]
+  ): Promise<{ success: boolean; count?: number; error?: string }> =>
     runFinancialWrite('Carry-forward undo', async () => {
     const perm = ensureMutationAllowed('Undo carry forward');
     if (!perm.allowed) return { success: false, error: perm.error };
 
+    const ids = Array.from(new Set(voucherIds || []));
+    if (ids.length === 0) return { success: false, error: 'No vouchers selected.' };
+
+    // Fast client-side checks for a clear message; the server repeats every one of them
+    // inside the transaction and is the authority.
     const baseList = vouchersRef.current;
-    const voucher = baseList.find((v) => v.id === voucherId);
-    if (!voucher) {
-      return { success: false, error: 'Voucher not found.' };
-    }
-    {
+    const targets: FeeVoucher[] = [];
+    for (const id of ids) {
+      const voucher = baseList.find((v) => v.id === id);
+      if (!voucher) return { success: false, error: 'Voucher not found.' };
       const [cy, cm] = voucher.month.split('-').map(Number);
       const nextMonth = cm === 12 ? `${cy + 1}-01` : `${cy}-${String(cm + 1).padStart(2, '0')}`;
       const lockedM = isMonthLocked(voucher.month) ? voucher.month : isMonthLocked(nextMonth) ? nextMonth : '';
       if (lockedM) {
         return { success: false, error: `Fee books for ${formatMonthName(lockedM)} are locked. Undoing a carry forward is blocked until an Admin unlocks the month.` };
       }
-    }
-    if (voucher.status !== 'Carried') {
-      return { success: false, error: `Voucher ${voucher.voucherNo} is not in 'Carried' status and cannot be undone.` };
+      targets.push(voucher);
     }
 
-    // Guard against reversing a carry that has later vouchers in the ledger,
-    // mirroring the strict downstream check shown in the UI.
-    const hasDownstream = baseList.some(
-      (v) =>
-        v.studentId === voucher.studentId &&
-        v.status !== 'Reversed' &&
-        v.id !== voucher.id &&
-        v.month > voucher.month
+    const total = targets.length;
+    startActionLock(
+      'Undoing Carry Forward',
+      total,
+      total === 1
+        ? `Restoring voucher #${targets[0].voucherNo} on the server...`
+        : `Restoring ${total} vouchers on the server...`
     );
-    if (hasDownstream) {
-      return {
-        success: false,
-        error: 'Cannot undo: a subsequent voucher already exists for this student.',
-      };
+
+    try {
+      updateActionLock({ current: Math.max(1, Math.round(total * 0.2)) });
+
+      const res = await apiUndoCarryForwardBatch({ voucherIds: ids });
+      if (!res.success) {
+        throw new Error(res.error || 'The server did not accept the change. The carry-forward was not undone.');
+      }
+
+      updateActionLock({
+        current: Math.max(1, Math.round(total * 0.85)),
+        message: `Applying ${res.count ?? total} restored voucher(s) to ledger...`,
+      });
+
+      // Adopt the server's finished vouchers.
+      const updateMap = new Map<string, FeeVoucher>();
+      (Array.isArray(res.updatedVouchers) ? res.updatedVouchers : []).forEach((uv: any) => {
+        if (uv && uv.id) updateMap.set(uv.id, uv);
+      });
+      const mergedList = vouchersRef.current.map((v) => updateMap.get(v.id) || v);
+      vouchersRef.current = mergedList;
+      setVouchers(mergedList);
+
+      updateActionLock({
+        current: total,
+        message: `Restored ${res.count ?? total} voucher(s) in the database.`,
+        phase: 'completed',
+      });
+      await stopActionLock(
+        total === 1 ? 'Carry forward reverted' : `Completed: ${res.count ?? total} carry forwards reverted`,
+        350
+      );
+      // The audit entry is written by the server in the same request.
+      return { success: true, count: res.count ?? total };
+    } catch (err: any) {
+      console.error('[UndoCarryForward] Error:', err);
+      await stopActionLock();
+      return { success: false, error: err?.message || 'The carry-forward could not be undone.' };
     }
-
-    // Restore the carried voucher to its pre-carry status (Issued or Partial
-    // based on any amount already paid) and drop the carry-forward metadata.
-    // recalculateVouchersSequence then re-derives every downstream voucher so
-    // any folded Previous Balance / carried late fine is released and balances
-    // return to their pre-carry state.
-    let updatedList = baseList.map((v) => {
-      if (v.id !== voucherId) return v;
-      const restoredStatus = (v.amountPaid || 0) > 0 ? 'Partial' : 'Issued';
-      return {
-        ...v,
-        status: restoredStatus as VoucherStatus,
-        carryForwardMonth: undefined,
-        carriedLateFine: undefined,
-      };
     });
 
-    updatedList = recalculateVouchersSequence(updatedList, [voucher.studentId], voucher.month);
-
-    const saved = await apiVoucherBatchUpdate({
-      voucherUpserts: updatedList.filter((v) => v.studentId === voucher.studentId),
-    });
-    if (!saved.success) {
-      return {
-        success: false,
-        fromServer: true,
-        error: saved.error || 'The server did not accept the change. The carry-forward was not undone.',
-      };
-    }
-    vouchersRef.current = updatedList;
-    setVouchers(updatedList);
-
-    const student = students.find((s) => s.id === voucher.studentId);
-    logAuditEvent({
-      actionType: 'carry_forward',
-      actionTitle: 'Carry Forward Operation Reverted',
-      description: `Reverted carry-forward status for voucher ${voucher.voucherNo} (${student?.name || 'Unknown'}). Restored to active status in month ${voucher.month}.`,
-      module: 'Defaulters',
-      targetId: voucher.voucherNo,
-      targetLabel: student ? `${student.name} (${student.regNo})` : voucher.voucherNo,
-      month: voucher.month,
-      previousValue: `Carried to ${voucher.carryForwardMonth || 'next month'}`,
-      newValue: 'Active (Restored)',
-      metadata: {
-        voucherId: voucher.id,
-        voucherNo: voucher.voucherNo,
-        studentId: voucher.studentId,
-        month: voucher.month,
-      },
-    });
-
-    return { success: true };
-    });
+  const undoCarryForwardVoucher = (voucherId: string): Promise<{ success: boolean; error?: string }> =>
+    undoCarryForwardVouchers([voucherId]);
 
   // Thin wrapper: the chain math lives in feeMath.recalculateVoucherChain so the
   // server's atomic carry-forward uses exactly the same rules.
@@ -5528,11 +5623,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         commitVoucherGeneration,
         generateAdmissionVoucher,
         collectVoucherPayment,
+        collectScannedVouchers,
         updateVoucherParticulars,
+        previewReissue,
         reissueVoucher,
         bulkCsvCollection,
         bulkCarryForwardDefaulters,
         undoCarryForwardVoucher,
+        undoCarryForwardVouchers,
         financialSaving: financialPending > 0,
         actionLock,
         startActionLock,

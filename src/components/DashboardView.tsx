@@ -2,6 +2,7 @@ import React from 'react';
 import { useApp } from '../context/AppContext';
 import { formatCurrency, formatMonthName, getPreviousMonthString, getRecentMonthsEndingAt, getCurrencyCode } from '../utils/feeMath';
 import { ActiveTab } from '../types';
+import { isTabAllowedFor } from '../utils/tabAccess';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
 import {
   AlertTriangle,
@@ -60,7 +61,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     themeConfig,
     historyFrom,
     ensureHistoryLoaded,
+    hasPermission,
+    currentUser,
   } = useApp();
+
+  // A shortcut is shown only when the screen it opens is allowed for this user.
+  const can = (tab: ActiveTab) => isTabAllowedFor(tab, hasPermission, currentUser?.role);
 
   const preset = THEME_COLOR_PRESETS[themeConfig?.color || 'teal'] || THEME_COLOR_PRESETS.teal;
 
@@ -176,6 +182,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Quick Actions with Month Close button */}
           <div className="flex flex-wrap items-center gap-2">
+            {can('vouchers') && (
             <button
               id="btn-dashboard-generate-vouchers"
               onClick={() => setActiveTab('vouchers')}
@@ -187,6 +194,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <PlusCircle className="w-3.5 h-3.5" />
               <span>Generate Vouchers</span>
             </button>
+            )}
+            {can('collections') && (
             <button
               id="btn-dashboard-collect-fees"
               onClick={() => setActiveTab('collections')}
@@ -195,6 +204,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Receipt className="w-3.5 h-3.5 text-emerald-400" />
               <span>Collect Fees</span>
             </button>
+            )}
+            {can('defaulters') && (
             <button
               id="btn-dashboard-defaulters"
               onClick={() => setActiveTab('defaulters')}
@@ -206,6 +217,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {defaultersCount}
               </span>
             </button>
+            )}
+            {can('monthEnd') && (
             <button
               id="btn-dashboard-month-close"
               onClick={() => {
@@ -221,6 +234,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <CalendarCheck className="w-3.5 h-3.5 text-indigo-200" />
               <span>Month End Wizard</span>
             </button>
+            )}
           </div>
         </div>
       </div>
@@ -256,6 +270,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+            {can('defaulters') && (
             <button
               id="btn-warning-manage-defaulters"
               type="button"
@@ -264,6 +279,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               Manage Defaulters
             </button>
+            )}
+            {can('monthEnd') && (
             <button
               id="btn-warning-month-end-wizard"
               type="button"
@@ -279,6 +296,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <CalendarCheck className="w-3.5 h-3.5" />
               <span>Month End Wizard &rarr;</span>
             </button>
+            )}
           </div>
         </div>
       )}
@@ -291,11 +309,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           id="kpi-card-fee-target"
           type="button"
           onClick={() => setActiveTab('vouchers')}
+          disabled={!can('vouchers')}
           style={{
             background: `linear-gradient(160deg, ${preset.lightBg}40 0%, #ffffff 45%, #ffffff 100%)`,
             borderColor: '#e2e8f0',
           }}
-          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
+          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer disabled:cursor-default shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
         >
           <div
             className="h-1 w-full transition-all duration-300 shrink-0"
@@ -340,6 +359,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             {/* Footer Action Ribbon */}
+            {can('vouchers') && (
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold">
               <span style={{ color: preset.primaryColor }}>
                 View Vouchers
@@ -349,6 +369,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 style={{ color: preset.primaryColor }}
               />
             </div>
+            )}
           </div>
         </button>
 
@@ -357,11 +378,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           id="kpi-card-collected-amount"
           type="button"
           onClick={() => setActiveTab('collections')}
+          disabled={!can('collections')}
           style={{
             background: 'linear-gradient(160deg, #ecfdf5 0%, #ffffff 45%, #ffffff 100%)',
             borderColor: '#e2e8f0',
           }}
-          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
+          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer disabled:cursor-default shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
         >
           <div
             className="h-1 w-full transition-all duration-300 shrink-0"
@@ -391,10 +413,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             {/* Footer Action Ribbon */}
+            {can('collections') && (
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-emerald-700">
               <span>Record & Receipts</span>
               <ArrowRight className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-1 shrink-0" />
             </div>
+            )}
           </div>
         </button>
 
@@ -403,11 +427,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           id="kpi-card-outstanding-defaulters"
           type="button"
           onClick={() => setActiveTab('defaulters')}
+          disabled={!can('defaulters')}
           style={{
             background: 'linear-gradient(160deg, #fff1f2 0%, #ffffff 45%, #ffffff 100%)',
             borderColor: '#e2e8f0',
           }}
-          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
+          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer disabled:cursor-default shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
         >
           <div
             className="h-1 w-full transition-all duration-300 shrink-0"
@@ -437,10 +462,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             {/* Footer Action Ribbon */}
+            {can('defaulters') && (
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-rose-700">
               <span>Collect or Carry</span>
               <ArrowRight className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-1 shrink-0" />
             </div>
+            )}
           </div>
         </button>
 
@@ -449,11 +476,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           id="kpi-card-active-students"
           type="button"
           onClick={() => setActiveTab('students')}
+          disabled={!can('students')}
           style={{
             background: 'linear-gradient(160deg, #eef2ff 0%, #ffffff 45%, #ffffff 100%)',
             borderColor: '#e2e8f0',
           }}
-          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
+          className="text-left rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer disabled:cursor-default shadow-2xs hover:shadow-sm hover:-translate-y-0.5 hover:border-slate-300 group flex flex-col justify-between"
         >
           <div
             className="h-1 w-full transition-all duration-300 shrink-0"
@@ -483,10 +511,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             {/* Footer Action Ribbon */}
+            {can('students') && (
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-indigo-700">
               <span>Student Profiles</span>
               <ArrowRight className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-1 shrink-0" />
             </div>
+            )}
           </div>
         </button>
       </div>
@@ -631,6 +661,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
               </div>
             </div>
+            {can('reports') && (
             <button
               onClick={() => setActiveTab('reports')}
               className="text-xs font-semibold flex items-center gap-1 cursor-pointer hover:underline"
@@ -638,23 +669,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               Full Report &rarr;
             </button>
+            )}
           </div>
 
-          <div className="space-y-3">
-            {classBreakdown.slice(0, 6).map((cls) => (
-              <div key={cls.name} className="p-3 bg-slate-50/80 rounded-xl border border-slate-100 space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-slate-800">{cls.name}</span>
-                  <div className="flex items-center gap-3">
-                    <span className="text-slate-500">
-                      {formatCurrency(cls.collected)} / {formatCurrency(cls.target)}
-                    </span>
-                    <span className="font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">
-                      {cls.pct}%
-                    </span>
-                  </div>
-                </div>
-                <div className="w-full bg-slate-200 rounded-full h-2.5 overflow-hidden">
+          <div className="space-y-2">
+            {classBreakdown.map((cls) => (
+              <div
+                key={cls.name}
+                className="px-3 py-2 bg-slate-50/80 rounded-xl border border-slate-100 flex items-center gap-3 text-xs"
+              >
+                <span className="font-bold text-slate-800 w-20 sm:w-32 shrink-0 truncate" title={cls.name}>
+                  {cls.name}
+                </span>
+                <div className="flex-1 min-w-0 bg-slate-200 rounded-full h-2.5 overflow-hidden">
                   <div
                     className={`h-2.5 rounded-full transition-all duration-500 ${
                       cls.pct >= 80 ? 'bg-emerald-500' : cls.pct >= 40 ? 'bg-teal-500' : 'bg-amber-500'
@@ -662,6 +689,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     style={{ width: `${Math.min(100, cls.pct)}%` }}
                   />
                 </div>
+                <span className="text-slate-500 text-right shrink-0 text-[11px] sm:text-xs whitespace-nowrap">
+                  {formatCurrency(cls.collected)} / {formatCurrency(cls.target)}
+                </span>
+                <span className="font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200 w-12 text-center shrink-0">
+                  {cls.pct}%
+                </span>
               </div>
             ))}
           </div>
@@ -690,6 +723,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
               </div>
             </div>
+            {can('collections') && (
             <button
               onClick={() => setActiveTab('collections')}
               className="text-xs font-semibold cursor-pointer hover:underline"
@@ -697,6 +731,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               View All
             </button>
+            )}
           </div>
 
           <div className="space-y-3">

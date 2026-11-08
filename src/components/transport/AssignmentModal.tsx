@@ -3,6 +3,7 @@ import { SchoolClass, Student, TransportAssignment, TransportBus, TransportStop 
 import { formatCurrency, getDaysInMonth, getCurrencyCode } from '../../utils/feeMath';
 import { StudentAvatar } from '../StudentAvatar';
 import { Bus, X, Search, Check, ChevronsUpDown, CalendarDays } from 'lucide-react';
+import { NumericInput } from '../NumericInput';
 
 export interface AsgnFormData {
   studentId: string;
@@ -432,8 +433,8 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                         <span className="text-[10px] text-slate-400 font-mono">Max: {totalDaysInMonth}d</span>
                       </div>
                       <div className="space-y-1">
-                        <input
-                          type="number"
+                        <NumericInput
+
                           min="0"
                           max={totalDaysInMonth}
                           value={asgnData.daysCharged}
@@ -487,8 +488,8 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
 
                     <div>
                       <label className="block font-bold text-slate-700 mb-1">Discount ({getCurrencyCode()})</label>
-                      <input
-                        type="number"
+                      <NumericInput
+
                         min="0"
                         value={asgnData.discount}
                         onWheel={(e) => (e.target as HTMLElement).blur()}

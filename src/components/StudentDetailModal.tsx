@@ -29,6 +29,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { NumericInput } from './NumericInput';
 
 interface StudentDetailModalProps {
   student: Student;
@@ -861,8 +862,8 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                             <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
                               {getCurrencyCode()}
                             </span>
-                            <input
-                              type="number"
+                            <NumericInput
+
                               min={0}
                               value={it.amount}
                               onWheel={(e) => (e.target as HTMLElement).blur()}

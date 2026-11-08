@@ -112,13 +112,16 @@ export const FamiliesView: React.FC = () => {
   }, !!(isStudentPickerOpen || memberModalFamily || showAddModal || editingFamily));
 
   const filteredFamilies = useMemo(() => {
+    const search = searchTerm.trim().toLowerCase();
+    // Member names by student id, so a family can be found by any of its students.
+    const nameById = new Map(students.map((s) => [s.id, (s.name || '').toLowerCase()]));
     return families.filter((f) => {
-      const search = searchTerm.toLowerCase();
       const matchesSearch =
-        !searchTerm ||
+        !search ||
+        (f.memberStudentIds || []).some((id) => (nameById.get(id) || '').includes(search)) ||
         f.headName.toLowerCase().includes(search) ||
         f.familyNo.toLowerCase().includes(search) ||
-        f.contactPhone.includes(search) ||
+        f.contactPhone.includes(searchTerm.trim()) ||
         (f.fatherNationalId || '').toLowerCase().includes(search) ||
         (f.address && f.address.toLowerCase().includes(search));
 
@@ -518,7 +521,7 @@ export const FamiliesView: React.FC = () => {
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search family #, head, phone, address..."
+            placeholder="Search family #, head, student name, phone, address..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-teal-500/20"

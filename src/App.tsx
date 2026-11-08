@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { isTabAllowedFor } from './utils/tabAccess';
+import React, { useState, useEffect, useLayoutEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { VerticalSidebar } from './components/VerticalSidebar';
 import { DashboardView } from './components/DashboardView';
@@ -63,73 +64,7 @@ function MainApp() {
     setActiveTab('reports');
   };
 
-  const isTabAllowed = (tab: ActiveTab): boolean => {
-    switch (tab) {
-      case 'dashboard':
-        return hasPermission('dashboard.view');
-      case 'students':
-        return hasPermission('students.view');
-      case 'families':
-        return hasPermission('families.view');
-      case 'classes':
-        return hasPermission('classes.view');
-      case 'vouchers':
-        return hasPermission('fees.view');
-      case 'collections':
-        return hasPermission('fees.collect') || hasPermission('fees.view');
-      case 'bankStatements':
-        return hasPermission('fees.collect');
-      case 'defaulters':
-        return hasPermission('defaulters.view') || hasPermission('fees.view');
-      case 'monthEnd':
-        return (
-          hasPermission('defaulters.manage') ||
-          hasPermission('defaulters.view') ||
-          hasPermission('fees.view') ||
-          hasPermission('settings.manage')
-        );
-      case 'voucherLayout':
-      case 'feeDefaults':
-      case 'voucherRules':
-      case 'templates':
-        return (
-          hasPermission('settings.view') ||
-          hasPermission('settings.manage') ||
-          hasPermission('fees.edit') ||
-          hasPermission('fees.view')
-        );
-      case 'transport':
-        return hasPermission('transport.view');
-      case 'reports':
-        return hasPermission('fees.report');
-      case 'audit':
-        return hasPermission('audit.view');
-      case 'settings':
-      case 'profile':
-        return hasPermission('settings.view') || hasPermission('settings.manage');
-      case 'banks':
-        return (
-          hasPermission('settings.view') ||
-          hasPermission('settings.manage') ||
-          hasPermission('fees.edit')
-        );
-      case 'users':
-        // Deliberately does NOT accept 'settings.manage' — that permission
-        // must never grant access to user/permission management (this was
-        // the exact settings.manage -> users.manage privilege escalation).
-        return currentUser?.role === 'Admin' || hasPermission('users.manage');
-      case 'appearance':
-        return hasPermission('settings.view') || hasPermission('settings.manage');
-      case 'database':
-        // Deliberately does NOT accept 'settings.manage' — backup/restore
-        // is a distinct, higher-risk capability gated by 'system.backup'.
-        return currentUser?.role === 'Admin' || hasPermission('system.backup');
-      case 'cleanup':
-        return currentUser?.role === 'Admin' || hasPermission('system.cleanup');
-      default:
-        return true;
-    }
-  };
+  const isTabAllowed = (tab: ActiveTab): boolean => isTabAllowedFor(tab, hasPermission, currentUser?.role);
 
   const allTabs: ActiveTab[] = [
     'dashboard',
@@ -165,6 +100,13 @@ function MainApp() {
       setActiveTab(firstAllowedTab);
     }
   }, [currentUser?.id, currentUser?.permissions, activeTab]);
+
+  // The page itself scrolls and switching module only swaps the content, so the browser would
+  // carry the previous module's scroll offset over. Every module opens at the top. A layout
+  // effect runs after the new view is in the DOM and before it is painted (no flash).
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [activeTab]);
 
   if (isSessionLoading) {
     return (
@@ -278,22 +220,26 @@ function MainApp() {
           </div>
         </div>
 
-        {/* Mobile Search Bar Wrapper */}
+        {/* Student search: only for users who may open the student list (the dashboard figures also load students). */}
+        {hasPermission('students.view') && (
         <div className="md:hidden sticky top-[57px] z-25 px-4 py-2 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs print:hidden">
           <GlobalStudentSearch
             onNavigateToLedger={handleNavigateToLedger}
             onNavigateToStudents={() => setActiveTab('students')}
           />
         </div>
+        )}
 
         {/* Desktop Top Header Bar (Global Search + Status Indicators) */}
         <header className="hidden md:flex sticky top-0 z-30 bg-slate-100/95 backdrop-blur-md px-6 lg:px-8 py-2.5 border-b border-slate-200/80 items-center justify-between gap-4 print:hidden">
           {/* Global Search Bar */}
           <div className="flex-1 max-w-xl">
-            <GlobalStudentSearch
-              onNavigateToLedger={handleNavigateToLedger}
-              onNavigateToStudents={() => setActiveTab('students')}
-            />
+            {hasPermission('students.view') && (
+              <GlobalStudentSearch
+                onNavigateToLedger={handleNavigateToLedger}
+                onNavigateToStudents={() => setActiveTab('students')}
+              />
+            )}
           </div>
 
           {/* Right Header Status / Indicators */}

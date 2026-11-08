@@ -4,7 +4,7 @@ import { DEFAULT_PAYMENT_MODE, type PaymentMode } from '../utils/paymentMode';
 import { useApp } from '../context/AppContext';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { FeeVoucher, VoucherStatus, ParticularKind, VoucherItem } from '../types';
-import { buildLatestVoucherMap, formatCurrency, formatMonthName, getAppliedFineAmount, getEffectiveMultiple, getMonthPickerWindow, getNextMonthString, mergeWithDataMonths, roundUpToMultiple, VoucherPreviewCalculation, getCurrencyCode } from '../utils/feeMath';
+import { buildLatestVoucherMap, compareRegNo, formatCurrency, formatMonthName, getAppliedFineAmount, getEffectiveMultiple, getMonthPickerWindow, getNextMonthString, mergeWithDataMonths, roundUpToMultiple, VoucherPreviewCalculation, getCurrencyCode } from '../utils/feeMath';
 import { MonthPicker } from './MonthPicker';
 import { DatePicker } from './DatePicker';
 import { PrintVoucherModal } from './PrintVoucherModal';
@@ -54,6 +54,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { NumericInput } from './NumericInput';
 
 export const VouchersView: React.FC = () => {
   const {
@@ -69,6 +70,7 @@ export const VouchersView: React.FC = () => {
     collectVoucherPayment,
     updateVoucherParticulars,
     reissueVoucher,
+    previewReissue,
     getDownstreamVouchersInfo,
     deleteVoucher,
     bulkDeleteVouchers,
@@ -132,7 +134,8 @@ export const VouchersView: React.FC = () => {
   const [scopeClassId, setScopeClassId] = useState(classes[0]?.id || '');
   const [selectedSingleStudentId, setSelectedSingleStudentId] = useState<string>('');
   const [dueDateInput, setDueDateInput] = useState('');
-  const [lateFeeInput, setLateFeeInput] = useState(defaultLateFeeRate || 500);
+  // Kept as text so an empty field is distinguishable from a typed 0 (0 = no late fine).
+  const [lateFeeInput, setLateFeeInput] = useState<string>(String(defaultLateFeeRate));
   const [singleStudentSearchQuery, setSingleStudentSearchQuery] = useState('');
   const [isSingleStudentComboOpen, setIsSingleStudentComboOpen] = useState(false);
   const singleStudentComboRef = useRef<HTMLDivElement>(null);
@@ -145,8 +148,12 @@ export const VouchersView: React.FC = () => {
   }, [activeMonth]);
 
   useEffect(() => {
-    setLateFeeInput(defaultLateFeeRate);
+    setLateFeeInput(String(defaultLateFeeRate));
   }, [defaultLateFeeRate]);
+
+  const lateFeeParsed = lateFeeInput.trim() === '' ? NaN : Number(lateFeeInput);
+  const lateFeeValid = Number.isFinite(lateFeeParsed) && lateFeeParsed >= 0;
+  const LATE_FEE_INVALID_MSG = 'Enter a Late Fine of 0 or more (use 0 for no late fine).';
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -323,13 +330,13 @@ export const VouchersView: React.FC = () => {
     });
   }, [previewsData?.previews, previewSortField, previewSortDirection]);
 
-  const sortedDetailParticulars = useMemo(() => {
-    if (!detailVoucher) return [];
+  // Line items as the operator sees them: labels from the current templates, in template order.
+  const displayParticulars = (v: FeeVoucher): VoucherItem[] => {
     const studentTpls = (templates || []).filter(
-      (t) => t.studentId === detailVoucher.studentId && (!t.month || t.month === detailVoucher.month)
+      (t) => t.studentId === v.studentId && (!t.month || t.month === v.month)
     );
     const classTpls = (templates || []).filter(
-      (t) => !t.studentId && t.classId === detailVoucher.classId && (!t.month || t.month === detailVoucher.month)
+      (t) => !t.studentId && t.classId === v.classId && (!t.month || t.month === v.month)
     );
     const sortMap = new Map<ParticularKind, number>();
     globalTemplates.forEach((t) => sortMap.set(t.kind, t.sortOrder));
@@ -340,7 +347,7 @@ export const VouchersView: React.FC = () => {
       if (t.sortOrder !== undefined) sortMap.set(t.kind, t.sortOrder);
     });
 
-    return [...detailVoucher.particulars]
+    return [...v.particulars]
       .map((item) => {
         const studentOverride = studentTpls.find((t) => t.kind === item.kind);
         const classOverride = classTpls.find((t) => t.kind === item.kind);
@@ -361,7 +368,12 @@ export const VouchersView: React.FC = () => {
         const orderB = sortMap.get(b.kind) ?? 99;
         return orderA - orderB;
       });
-  }, [detailVoucher, templates, globalTemplates]);
+  };
+
+  const sortedDetailParticulars = useMemo(
+    () => (detailVoucher ? displayParticulars(detailVoucher) : []),
+    [detailVoucher, templates, globalTemplates]
+  );
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -374,13 +386,13 @@ export const VouchersView: React.FC = () => {
   // Carry Forward Confirmation Modal State
   const [carryModal, setCarryModal] = useState<CarryModalState | null>(null);
   const [addLateFine, setAddLateFine] = useState(true);
-  const [carryFineAmount, setCarryFineAmount] = useState<number>(defaultLateFeeRate || 500);
+  const [carryFineAmount, setCarryFineAmount] = useState<number>(defaultLateFeeRate);
 
   // Undo Carry Forward Confirmation Modal State
   const [undoCarryModal, setUndoCarryModal] = useState<UndoCarryModalState | null>(null);
 
   useEffect(() => {
-    setCarryFineAmount(defaultLateFeeRate || 500);
+    setCarryFineAmount(defaultLateFeeRate);
   }, [defaultLateFeeRate]);
 
   useEscapeKey(() => {
@@ -457,7 +469,7 @@ export const VouchersView: React.FC = () => {
       showToast('No unpaid vouchers selected to carry forward.', 'error');
       return;
     }
-    setCarryFineAmount(defaultLateFeeRate || 500);
+    setCarryFineAmount(defaultLateFeeRate);
     setCarryModal({
       isOpen: true,
       targetVouchers: unpaidSelected,
@@ -466,7 +478,7 @@ export const VouchersView: React.FC = () => {
   };
 
   const handleOpenCarryModalSingle = (v: FeeVoucher) => {
-    setCarryFineAmount(v.lateFeeRate || defaultLateFeeRate || 500);
+    setCarryFineAmount(v.lateFeeRate ?? defaultLateFeeRate);
     setCarryModal({
       isOpen: true,
       targetVouchers: [v],
@@ -526,7 +538,7 @@ export const VouchersView: React.FC = () => {
         comparison = a.voucherNo.localeCompare(b.voucherNo, undefined, { numeric: true });
         break;
       case 'regNo':
-        comparison = (studentA?.regNo || '').localeCompare(studentB?.regNo || '', undefined, { numeric: true });
+        comparison = compareRegNo(studentA?.regNo || '', studentB?.regNo || '');
         break;
       case 'name':
         comparison = (studentA?.name || '').localeCompare(studentB?.name || '');
@@ -645,6 +657,10 @@ export const VouchersView: React.FC = () => {
   };
 
   const executeCommitGeneration = async () => {
+    if (!lateFeeValid) {
+      showToast(LATE_FEE_INVALID_MSG, 'error');
+      return;
+    }
     startActionLock(
       'Generating Fee Vouchers',
       selectedGenStudentIds.length,
@@ -657,7 +673,7 @@ export const VouchersView: React.FC = () => {
         undefined,
         selectedGenStudentIds,
         dueDateInput,
-        Number(lateFeeInput) || 200
+        lateFeeParsed
       );
 
       if (res.success) {
@@ -683,6 +699,11 @@ export const VouchersView: React.FC = () => {
 
     if (!dueDateInput) {
       showToast('Please select a Due Date for the fee vouchers.', 'error');
+      return;
+    }
+
+    if (!lateFeeValid) {
+      showToast(LATE_FEE_INVALID_MSG, 'error');
       return;
     }
 
@@ -1483,7 +1504,7 @@ export const VouchersView: React.FC = () => {
                   <div className="inline-flex items-center gap-1">
                     <span className="text-slate-300 hidden sm:inline">•</span>
                     <span className="text-slate-500">Fine:</span>
-                    <span className="font-semibold text-slate-800 font-mono">{formatCurrency(lateFeeInput)}</span>
+                    <span className="font-semibold text-slate-800 font-mono">{lateFeeValid ? formatCurrency(lateFeeParsed) : '—'}</span>
                   </div>
                 </div>
                 <button
@@ -1712,12 +1733,13 @@ export const VouchersView: React.FC = () => {
                     <div className="flex items-center justify-between mb-0.5 sm:mb-1">
                       <label className="block text-[10px] sm:text-[11px] font-bold text-slate-600">Late Fine ({getCurrencyCode()})</label>
                     </div>
-                    <input
-                      type="number"
+                    <NumericInput
+
                       value={lateFeeInput}
                       onWheel={(e) => (e.target as HTMLElement).blur()}
-                      onChange={(e) => setLateFeeInput(Number(e.target.value))}
-                      className="w-full px-2 sm:px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-bold text-xs text-slate-800 focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                      min="0"
+                      onChange={(e) => setLateFeeInput(e.target.value)}
+                      className={`w-full px-2 sm:px-2.5 py-1.5 bg-white border ${lateFeeValid ? 'border-slate-200' : 'border-rose-400'} rounded-lg font-bold text-xs text-slate-800 focus:ring-2 focus:ring-teal-500 focus:outline-none`}
                     />
                   </div>
                 </div>
@@ -2110,9 +2132,22 @@ export const VouchersView: React.FC = () => {
           canUndoCarry={hasPermission('defaulters.manage')}
           canDelete={hasPermission('fees.delete')}
           canReissue={hasPermission('fees.generate')}
-          onReissue={async (v) => {
+          onPreviewReissue={(v) => {
+            const r = previewReissue(v.id);
+            if ('error' in r) return { ok: false as const, error: r.error };
+            return {
+              ok: true as const,
+              before: r.before,
+              after: r.after,
+              beforeItems: displayParticulars(r.before),
+              afterItems: displayParticulars(r.after),
+              fingerprint: r.fingerprint,
+              hasChanges: r.hasChanges,
+            };
+          }}
+          onReissue={async (v, expectedFingerprint) => {
             if (financialSaving) return;
-            const res = await reissueVoucher(v.id);
+            const res = await reissueVoucher(v.id, expectedFingerprint);
             if (!res.success) {
               showToast(res.error || 'Failed to reissue voucher.', 'error', 9000);
               return;

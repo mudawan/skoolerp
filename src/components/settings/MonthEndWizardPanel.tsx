@@ -30,6 +30,7 @@ import { PaymentMode } from '../../types';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { CarryForwardModal } from '../vouchers/CarryForwardModal';
 import { PAYMENT_MODES, DEFAULT_PAYMENT_MODE, paymentModeText } from '../../utils/paymentMode';
+import { NumericInput } from '../NumericInput';
 
 interface MonthEndWizardPanelProps {
   initialMonth?: string;
@@ -341,7 +342,7 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
     });
   }, [uncarriedDefaulters, defaulterSortField, defaulterSortDir, students, classes]);
   const [addLateFine, setAddLateFine] = useState(true);
-  const [lateFineAmount, setLateFineAmount] = useState<number>(defaultLateFeeRate || 500);
+  const [lateFineAmount, setLateFineAmount] = useState<number>(defaultLateFeeRate);
   const [isProcessingCarry, setIsProcessingCarry] = useState(false);
   const [carryModalOpen, setCarryModalOpen] = useState(false);
 
@@ -352,7 +353,7 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
   const handleOpenCarryModal = () => {
     if (uncarriedDefaulters.length === 0) return;
     setAddLateFine(true);
-    setLateFineAmount(defaultLateFeeRate || 500);
+    setLateFineAmount(defaultLateFeeRate);
     setCarryModalOpen(true);
   };
 
@@ -1485,8 +1486,8 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
 
               <div>
                 <label className="font-bold text-slate-700 block mb-1">Amount to Collect ({getCurrencyCode()}):</label>
-                <input
-                  type="number"
+                <NumericInput
+
                   required
                   min="1"
                   max={collectingVoucher.balance}

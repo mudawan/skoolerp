@@ -24,6 +24,7 @@ import {
   GraduationCap,
 } from 'lucide-react';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
+import { NumericInput } from './NumericInput';
 
 export const ClassesView: React.FC = () => {
   const {
@@ -746,8 +747,8 @@ export const ClassesView: React.FC = () => {
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Standard Monthly Fee ({getCurrencyCode()}) *</label>
-                <input
-                  type="number"
+                <NumericInput
+
                   required
                   min="0"
                   value={formData.monthlyFee}
@@ -759,8 +760,8 @@ export const ClassesView: React.FC = () => {
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Sort Order Position</label>
-                <input
-                  type="number"
+                <NumericInput
+
                   min="1"
                   value={formData.sortOrder}
                   onWheel={(e) => (e.target as HTMLElement).blur()}

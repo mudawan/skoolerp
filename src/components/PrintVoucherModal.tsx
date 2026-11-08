@@ -1,3 +1,4 @@
+import { VoucherQr } from './VoucherQr';
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -422,6 +423,13 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
                     </p>
                   )}
                 </div>
+
+                {/* QR code of the voucher number, read by Scan & Collect */}
+                {voucher.voucherNo && (
+                  <div className="pt-3 flex flex-col items-center" style={{ fontSize: F.small, color: T.muted }}>
+                    <VoucherQr value={voucher.voucherNo} sizeMm={22} />
+                  </div>
+                )}
 
                 {/* Signatures */}
                 <div className="pt-3 flex justify-between items-end" style={{ fontSize: F.small, color: T.muted }}>

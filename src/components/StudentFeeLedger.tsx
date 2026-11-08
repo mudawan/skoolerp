@@ -40,6 +40,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { NumericInput } from './NumericInput';
 
 interface StudentFeeLedgerProps {
   initialStudentId?: string;
@@ -1624,8 +1625,8 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                         </div>
                         <div className="relative">
                           <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400 text-xs">{getCurrencyCode()}</span>
-                          <input
-                            type="number"
+                          <NumericInput
+
                             required
                             min={1}
                             value={collectAmount}

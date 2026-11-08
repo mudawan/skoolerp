@@ -1,3 +1,4 @@
+import { isTabAllowedFor } from '../utils/tabAccess';
 import React from 'react';
 import { ActiveTab } from '../types';
 import { useApp } from '../context/AppContext';
@@ -116,7 +117,6 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
     label: string;
     icon: React.FC<{ className?: string }>;
     badge?: number | string;
-    permission: () => boolean;
   }
 
   interface NavSectionDef {
@@ -134,7 +134,6 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'dashboard',
           label: 'Dashboard',
           icon: LayoutDashboard,
-          permission: () => hasPermission('dashboard.view'),
         },
       ],
     },
@@ -146,25 +145,21 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'students',
           label: 'Students',
           icon: Users,
-          permission: () => hasPermission('students.view'),
         },
         {
           id: 'families',
           label: 'Families',
           icon: FolderKanban,
-          permission: () => hasPermission('families.view'),
         },
         {
           id: 'classes',
           label: 'Classes & Sections',
           icon: BookOpen,
-          permission: () => hasPermission('classes.view'),
         },
         {
           id: 'transport',
           label: 'Transport Routes',
           icon: Bus,
-          permission: () => hasPermission('transport.view'),
         },
       ],
     },
@@ -176,36 +171,27 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'vouchers',
           label: 'Fee Vouchers',
           icon: FileText,
-          permission: () => hasPermission('fees.view'),
         },
         {
           id: 'collections',
           label: 'Collections',
           icon: Receipt,
-          permission: () => hasPermission('fees.collect') || hasPermission('fees.view'),
         },
         {
           id: 'bankStatements',
           label: 'Bank Statements',
           icon: Landmark,
-          permission: () => hasPermission('fees.collect'),
         },
         {
           id: 'defaulters',
           label: 'Defaulters & Arrears',
           icon: AlertTriangle,
           badge: monthDefaulters.length > 0 ? monthDefaulters.length : undefined,
-          permission: () => hasPermission('defaulters.view') || hasPermission('fees.view'),
         },
         {
           id: 'monthEnd',
           label: 'Month End Wizard',
           icon: CalendarCheck,
-          permission: () =>
-            hasPermission('defaulters.manage') ||
-            hasPermission('defaulters.view') ||
-            hasPermission('fees.view') ||
-            hasPermission('settings.manage'),
         },
       ],
     },
@@ -217,41 +203,21 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'voucherLayout',
           label: 'Voucher Print Layout',
           icon: Printer,
-          permission: () =>
-            hasPermission('settings.view') ||
-            hasPermission('settings.manage') ||
-            hasPermission('fees.edit') ||
-            hasPermission('fees.view'),
         },
         {
           id: 'feeDefaults',
           label: 'Fee Calculation Settings',
           icon: Calculator,
-          permission: () =>
-            hasPermission('settings.view') ||
-            hasPermission('settings.manage') ||
-            hasPermission('fees.edit') ||
-            hasPermission('fees.view'),
         },
         {
           id: 'voucherRules',
           label: 'Voucher Rules',
           icon: Sliders,
-          permission: () =>
-            hasPermission('settings.view') ||
-            hasPermission('settings.manage') ||
-            hasPermission('fees.edit') ||
-            hasPermission('fees.view'),
         },
         {
           id: 'templates',
           label: 'Fee Templates',
           icon: FileSpreadsheet,
-          permission: () =>
-            hasPermission('settings.view') ||
-            hasPermission('settings.manage') ||
-            hasPermission('fees.edit') ||
-            hasPermission('fees.view'),
         },
       ],
     },
@@ -263,13 +229,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'reports',
           label: 'Financial Reports',
           icon: BarChart3,
-          permission: () => hasPermission('fees.report'),
         },
         {
           id: 'audit',
           label: 'Audit Trail',
           icon: History,
-          permission: () => hasPermission('audit.view'),
         },
       ],
     },
@@ -281,16 +245,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'profile',
           label: 'Campus Profile',
           icon: Building2,
-          permission: () => hasPermission('settings.view') || hasPermission('settings.manage'),
         },
         {
           id: 'banks',
           label: 'Bank Accounts',
           icon: Landmark,
-          permission: () =>
-            hasPermission('settings.view') ||
-            hasPermission('settings.manage') ||
-            hasPermission('fees.edit'),
         },
         {
           id: 'users',
@@ -298,15 +257,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           icon: UserCheck,
           // Deliberately does NOT accept 'settings.manage' — see App.tsx's
           // matching route guard for why.
-          permission: () =>
-            currentUser?.role === 'Admin' ||
-            hasPermission('users.manage'),
         },
         {
           id: 'appearance',
           label: 'Appearance & Theme',
           icon: Palette,
-          permission: () => hasPermission('settings.view') || hasPermission('settings.manage'),
         },
         {
           id: 'database',
@@ -314,15 +269,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           icon: Database,
           // Deliberately does NOT accept 'settings.manage' — backup/restore
           // is gated by the distinct 'system.backup' permission.
-          permission: () =>
-            currentUser?.role === 'Admin' ||
-            hasPermission('system.backup'),
         },
         {
           id: 'cleanup',
           label: 'Data Maintenance',
           icon: Wrench,
-          permission: () => currentUser?.role === 'Admin' || hasPermission('system.cleanup'),
         },
       ],
     },
@@ -331,7 +282,7 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
   const visibleSections = navSections
     .map((section) => ({
       ...section,
-      items: section.items.filter((item) => item.permission()),
+      items: section.items.filter((item) => isTabAllowedFor(item.id, hasPermission, currentUser?.role)),
     }))
     .filter((section) => section.items.length > 0);
 

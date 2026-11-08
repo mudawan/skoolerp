@@ -8,9 +8,9 @@
 ### 1.1 Metadata
 - **Document Title:** Software Requirements Specification & Functional Architecture: School Fee Lifecycle, Student Information & Transportation Platform
 - **System Code Name:** Skooler Enterprise SIS/FMS
-- **Version:** 1.0.0-FINAL
-- **Status:** Approved for Implementation
-- **Classification:** Confidential / Commercial Contract Baseline
+- **Version:** 1.1.0
+- **Status:** Updated to match the implemented system (November 2026)
+- **Classification:** Confidential
 - **Target Audience:** Engineering Leads, Database Architects, QA Engineers, Client Steering Committee
 
 ### 1.2 Revision History
@@ -20,6 +20,7 @@
 | v0.5.0 | 2026-09-02 | Senior Business Analyst | Added Transportation, Defaulters Aging & Carry-Forward logic |
 | v0.9.0 | 2026-09-03 | Technical Writer & QA Lead | Added 6-Tier Waterfall Fee Precedence, Month Closure & Audit Trail |
 | v1.0.0 | 2026-09-04 | Principal Solutions Architect | Finalized contract baseline; updated financial rounding multiples to {1, 10, 20, 50} |
+| v1.1.0 | 2026-11-03 | Engineering | Aligned with the implemented system: any whole-number rounding multiple, 30 permission codes and role presets, multi-institution operation and platform owner area, bank statement upload, voucher deletion and reversal rules, month locking, actual database schema, and the current minimal black-and-white voucher layout. Removed features that were never built (barcode, automatic defaulter suspension). |
 
 ### 1.3 Approval Signatures
 | Stakeholder Role | Name | Signature | Date |
@@ -36,14 +37,16 @@
 ### 2.1 Executive Summary
 Educational institutions face significant operational friction and financial leakage from manual fee billing, inaccurate sibling concessions, unmonitored transportation logistics, and chaotic reconciliation of physical bank challans. 
 
-The Skooler platform provides an automated, auditable, single-source-of-truth solution governing the complete student financial and administrative lifecycle—from registration and family linking to multi-tier fee inheritance, bulk 3-copy bank voucher printing, point-of-sale and batch CSV collections, automated defaulter aging with multi-month carry-forward, pro-rated bus transportation logistics, and month-end accounting locks.
+The Skooler platform provides an automated, auditable, single-source-of-truth solution governing the complete student financial and administrative lifecycle—from registration and family linking to multi-tier fee inheritance, bulk 3-copy bank voucher printing, counter and batch CSV collections, bank statement upload with assisted matching, defaulter tracking with multi-month carry-forward, pro-rated bus transportation logistics, and month-end accounting locks. One installation can serve several institutions (schools), each fully isolated, and is supported by a separate platform owner area.
 
 ### 2.2 System Objectives
-1. **Zero Financial Leakage:** Eliminate arbitrary discounts and undocumented fee waivers via an immutable 6-Tier Waterfall pricing engine.
-2. **Standardized Bank Challan Lifecycle:** Automate generation and tracking of sequential, 3-copy bank-grade fee vouchers with dual-language (English LTR / Urdu RTL) deposit terms.
-3. **Rigorous Debt Resolution:** Automatically categorize overdue accounts across 4 aging buckets and provide automated balance roll-over with cascading downstream reconciliation.
+1. **Zero Financial Leakage:** Eliminate arbitrary discounts and undocumented fee waivers via a 6-Tier Waterfall pricing engine whose changes are recorded in the audit trail.
+2. **Standardized Bank Challan Lifecycle:** Automate generation and tracking of sequential, 3-copy bank-grade fee vouchers with dual-language (English LTR / right-to-left script, such as Urdu) deposit terms.
+3. **Rigorous Debt Resolution:** List students with unpaid balances, count the months unpaid, and provide balance carry-forward with cascading downstream reconciliation.
 4. **Transport-to-Billing Coupling:** Directly bind vehicle routes and bus stop fares into monthly student tuition bills based on trip type and operational days.
-5. **Month-End Integrity:** Prevent retroactive ledger manipulation through cryptographic-style administrative month closure workflows.
+5. **Month-End Integrity:** Prevent retroactive ledger manipulation through administrative month locking: a month can be locked only when every voucher in it is settled or carried forward.
+6. **Bank Reconciliation:** Load bank statements, match credits to students and post them through the same fee engine as counter collections, with every change confirmed by the database and fully reversible.
+7. **Multi-Institution Operation:** Serve several institutions from one installation with complete data isolation, supported by a separate platform owner area.
 
 ### 2.3 Boundary of Scope
 - **In-Scope:**
@@ -51,57 +54,81 @@ The Skooler platform provides an automated, auditable, single-source-of-truth so
   - Household / Family Grouping with cross-sibling financial synchronization.
   - Academic Classes, Cohorts, and Base Fee Structures.
   - 6-Tier Fee Template Engine (Global, Class, Student, Monthly, and Recurring).
-  - Monthly & Admission Voucher Generation with configurable rounding multiples {1, 10, 20, 50}.
+  - Monthly & Admission Voucher Generation with a configurable rounding multiple (any whole number from 1 to 100,000; 1, 10, 20 and 50 are offered as presets) and a separate multiple for transport fees.
   - Single & Bulk CSV Payment Collections with dual-tier validation.
-  - Defaulter Escalation, Multi-Month Carry-Forward & Cascading Healing.
+  - Bank Statement Upload (PDF, CSV, XLSX): parsing, duplicate detection, student matching and suggestions, posting collections, and full reversal on delete.
+  - Defaulter Listing, Multi-Month Carry-Forward & Cascading Healing.
   - Fleet, Bus Stop, and Route Logistics with dynamic student fare calculation.
   - Historical Double-Entry Fee Ledgers and Student Administrative Timelines.
-  - Granular 12-domain Role-Based Access Control and Immutable Audit Logging.
+  - Granular Role-Based Access Control (30 permission codes) and operator audit logging.
+  - Multiple institutions per installation, operator invitations, session timeout, and the platform owner area (separate sign-in, dashboards, school suspension, support actions).
+  - Database backup download and restore, and selective data cleanup, from Settings.
 - **Explicitly Out-of-Scope:**
   - In-vehicle GPS live hardware tracking and IoT attendance card swiping.
   - School academic grading, LMS course content, and examination report cards.
   - Point-of-sale cafeteria/meal token redemptions and bookstore inventory sales.
-  - Real-time payment gateway card-swipe terminals (system handles bank challan clearing, online transfer references, cheques, and cash desk payments).
+  - Real-time payment gateway card-swipe terminals (system handles bank deposits, online transfers and school cashier payments; cheques are deposited to the school account and recorded as bank deposits).
+  - Barcode printing and scanning on vouchers.
 
 ---
 
 ## 3. Stakeholders, Actors, and User Roles
 
 ### 3.1 Actors & Persona Descriptions
-1. **System Administrator (`Admin`):** Full superuser access to institution configuration, bank accounts, academic structure, user provisioning, global resets, and month-end overrides.
-2. **Senior Accountant (`Accountant`):** Manages class fee baselines, executes monthly voucher generation runs, performs single and batch collections, processes carry-forward balance transfers, and initiates month-end closures.
-3. **Cashier / Collections Clerk (`Custom / Cashier`):** Restricted operator authorized only to search students, accept fee payments, issue collection receipts, and view personal collection logs.
-4. **Transport Manager (`Custom / TransportOfficer`):** Manages fleet vehicles, bus stops, monthly route assignments, and operational charging days.
-5. **Auditor / Board Viewer (`Viewer`):** Read-only stakeholder granted access to dashboards, financial arrears reports, collection totals, and immutable audit logs.
-6. **System / Background Daemon (`System`):** Internal scheduled processor that triggers automatic student status deactivations and scheduled notifications.
 
-### 3.2 Role-Permission Matrix
-The system enforces 12 granular permission domains across low, medium, and high-risk operations:
+**School operators** sign in to one institution. Every operator has a **role** (`Admin`, `Accountant`, `Viewer` or `Custom`) and a list of **permission codes**. The role is a label derived from the permission set: a user holding every code is shown as `Admin`; an exact match of the Accountant or Viewer preset is shown as such; anything else is `Custom`. An `Admin` (or a user holding the `*` wildcard) is always allowed. For everyone else a permission counts only when it is listed explicitly; there are no aliases or implied permissions.
 
-| Permission Key | Domain Description | Admin | Accountant | Cashier | Transport Mgr | Viewer |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `dashboard:view` | View operational KPIs and quick statistics | YES | YES | YES | YES | YES |
-| `students:read` | View student profiles and demographic directories | YES | YES | YES | YES | YES |
-| `students:create` | Register new admissions | YES | YES | NO | NO | NO |
-| `students:edit` | Modify student records, discounts, and family links | YES | YES | NO | NO | NO |
-| `students:delete` | Soft-delete / withdraw student records (HIGH RISK) | YES | NO | NO | NO | NO |
-| `families:manage` | Create households and link sibling records | YES | YES | NO | NO | NO |
-| `classes:manage` | Configure class levels, sections, and base tuition | YES | YES | NO | NO | NO |
-| `fees:view` | Inspect fee templates and pricing waterfall rules | YES | YES | NO | NO | YES |
-| `fees:manage` | Alter global/class/student fee override rosters | YES | YES | NO | NO | NO |
-| `vouchers:generate` | Execute batch/individual fee voucher generation | YES | YES | NO | NO | NO |
-| `vouchers:edit` | Manually adjust line items on issued vouchers | YES | YES | NO | NO | NO |
-| `vouchers:delete` | Annul or permanently delete fee vouchers (HIGH RISK) | YES | NO | NO | NO | NO |
-| `collections:collect` | Accept payments, issue receipts, and import CSV batches | YES | YES | YES | NO | NO |
-| `collections:reverse` | Undo payment collections & roll back ledger (HIGH RISK)| YES | YES | NO | NO | NO |
-| `defaulters:manage` | Carry forward balances, apply late fines, lock accounts | YES | YES | NO | NO | NO |
-| `transport:manage` | Configure buses, stops, and student monthly routes | YES | YES | NO | YES | NO |
-| `reports:view` | Access financial summaries and arrears statements | YES | YES | NO | NO | YES |
-| `reports:export` | Download CSV and PDF financial data exports | YES | YES | NO | NO | YES |
-| `audit:view` | Inspect the immutable operator audit trail | YES | YES | NO | NO | YES |
-| `settings:manage` | Alter institution profile, banks, and rounding rules | YES | NO | NO | NO | NO |
-| `users:manage` | Provision operators and assign granular privileges | YES | NO | NO | NO | NO |
-| `system:purge` | Execute database factory resets or table purges | YES | NO | NO | NO | NO |
+1. **System Administrator (`Admin`):** All permissions, including user management, settings, backups, cleanup and unlocking a locked month (unlocking is limited to the `Admin` role).
+2. **Senior Accountant (`Accountant`):** Student, family and class management, fee generation, editing, collection, deletion and reversal, defaulters and carry-forward, transport management, reports and the audit trail. No settings management, user management, cleanup or backup.
+3. **Auditor / Board Viewer (`Viewer`):** Read-only access to dashboards, students, families, classes, vouchers, defaulters, transport, reports, the audit trail and settings.
+4. **Specialty presets (`Custom` role):** Ready-made permission sets that an Admin can assign: **Cashier / Counter Desk** (dashboard, student lookup, voucher view, collect, reports), **Admissions & Student Registrar**, **Transport Fleet Coordinator**, and **Internal Auditor** (the Viewer set). Any other combination can be built by ticking individual permissions.
+5. **Operator invitation:** An Admin can issue a time-limited invitation code for a new operator with a chosen role and permission set.
+
+**Platform staff** are a separate population. They sign in at `/platform` with their own accounts and sessions; a school account never works there and a platform account never works on a school screen.
+
+6. **Platform `owner`:** Everything in the platform area, including adding and managing platform admins.
+7. **Platform `support`:** Dashboards, school list, password resets (one-time password, valid 72 hours, must be replaced at next sign-in), sign users out, deactivate and reactivate users, suspend and reactivate schools, read the platform audit log.
+8. **Platform `observer`:** Dashboards, school list and audit log, view only.
+9. **System:** The server itself, for scheduled housekeeping such as session expiry and cleanup of platform metrics.
+
+### 3.2 Permission Catalogue and Role Presets
+
+There are 30 permission codes in 12 categories (dashboard, students, families, classes, fees, collections, defaulters, transport, reports, settings, users, system). Codes have the form `category.action`. The table shows what each preset holds; the Cashier, Registrar and Transport columns are the specialty presets above.
+
+| Permission code | Risk | What it allows | Admin | Accountant | Viewer | Cashier | Registrar | Transport |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `dashboard.view` | LOW | Access real-time collection metrics, KPI summary cards, and monthly financial health. | YES | YES | YES | YES | YES | YES |
+| `students.view` | LOW | Browse student roster, search records, filter by class/status, and view profile details. | YES | YES | YES | YES | YES | YES |
+| `students.manage` | MEDIUM | Register admissions, edit particulars, link families, and assign custom fee discounts. | YES | YES | NO | NO | YES | NO |
+| `students.promote` | MEDIUM | Execute batch class promotions, grade migrations, and academic year rollover. | YES | NO | NO | NO | YES | NO |
+| `students.delete` | HIGH | Permanently delete student profiles (subject to voucher history checks). | YES | NO | NO | NO | NO | NO |
+| `families.view` | LOW | Inspect family units, linked sibling trees, and primary guardian details. | YES | YES | YES | NO | YES | NO |
+| `families.manage` | MEDIUM | Create family units, link or unlink siblings, and update guardian contacts. | YES | YES | NO | NO | YES | NO |
+| `families.delete` | MEDIUM | Disband family units and unlink registered siblings. | YES | NO | NO | NO | NO | NO |
+| `classes.view` | LOW | Inspect school classes, sections, and student headcount statistics. | YES | YES | YES | NO | YES | NO |
+| `classes.manage` | MEDIUM | Add new grades, modify standard monthly tuition rates, and reorder curriculum priority. | YES | YES | NO | NO | NO | NO |
+| `classes.delete` | HIGH | Remove empty classes that currently have zero enrolled students. | YES | NO | NO | NO | NO | NO |
+| `fees.view` | LOW | Access monthly voucher registers, filter by class/status, and preview voucher documents. | YES | YES | YES | YES | NO | NO |
+| `fees.generate` | MEDIUM | Run bulk monthly voucher generation and calculate standard fee charges. | YES | YES | NO | NO | NO | NO |
+| `fees.edit` | MEDIUM | Customize fee heads, adjust concession discounts, and modify payment due dates. | YES | YES | NO | NO | NO | NO |
+| `fees.delete` | HIGH | Permanently delete unpaid fee vouchers (governed by deletion resolution rules). | YES | YES | NO | NO | NO | NO |
+| `fees.collect` | MEDIUM | Record fee payments, issue collection receipts, and accept partial deposits. | YES | YES | NO | YES | NO | NO |
+| `fees.reverse` | HIGH | Void payment transactions, reverse deposited receipts, and restore unpaid balances. | YES | YES | NO | NO | NO | NO |
+| `defaulters.view` | LOW | Access overdue fee registers, defaulters aging analysis, and unpaid balances. | YES | YES | YES | NO | NO | NO |
+| `defaulters.manage` | MEDIUM | Roll unpaid arrears into subsequent months, apply late fee penalties, and finalize months. | YES | YES | NO | NO | NO | NO |
+| `transport.view` | LOW | Access bus routes, stop locations, vehicles, and student passenger rosters. | YES | YES | YES | NO | NO | YES |
+| `transport.manage` | MEDIUM | Add buses, configure route stops, assign student riders, and set fare rates. | YES | YES | NO | NO | NO | YES |
+| `transport.delete` | HIGH | Remove buses, route stops, and transport rosters. | YES | NO | NO | NO | NO | NO |
+| `fees.report` | LOW | Generate Class Matrices, Defaulters summaries, and detailed Student Fee Ledgers. | YES | YES | YES | YES | NO | NO |
+| `audit.view` | LOW | Inspect comprehensive operator activity logs, fine adjustments, and bulk collection audits. | YES | YES | YES | NO | NO | NO |
+| `audit.export` | LOW | Download CSV audit logs and generate certified PDF audit activity transcripts. | YES | YES | YES | NO | NO | NO |
+| `settings.view` | LOW | Inspect institute profile, appearance themes, bank accounts, and policies. | YES | YES | YES | NO | NO | NO |
+| `settings.manage` | HIGH | Update branding, voucher due date / surcharge policies, bank accounts, and fee templates. | YES | NO | NO | NO | NO | NO |
+| `users.manage` | HIGH | Create operator accounts, reset passwords, and assign granular security permissions. | YES | NO | NO | NO | NO | NO |
+| `system.cleanup` | HIGH | Execute selection-based table resets and factory database purges. | YES | NO | NO | NO | NO | NO |
+| `system.backup` | HIGH | Download full institutional data backups and restore the database from a backup file. | YES | NO | NO | NO | NO | NO |
+
+Notes: Bank statement upload, matching and posting require `fees.collect`; deleting a statement that has posted payments also requires `fees.delete`, because reversing payments is a deletion in the fee engine. Month locking requires `defaulters.manage`; unlocking requires the `Admin` role.
 
 ---
 
@@ -117,9 +144,9 @@ The system enforces 12 granular permission domains across low, medium, and high-
    - `Discount`: Subtractive credit concession applied against the gross total.
    - `PreviousBalance`: Unpaid arrears rolled over from prior billing periods.
    - `Fine`: Penalty charge imposed for late settlement or disciplinary surcharge.
-5. **Rounding Multiple (`roundingMultiple`):** An institutional parameter defining the currency multiple to which the net payable total must be rounded up. **Permitted values: `{1, 10, 20, 50}`.**
+5. **Rounding Multiple (`roundingMultiple`):** An institutional parameter defining the currency multiple to which the net payable total is rounded up. Rounding can be switched on or off; when off, or when the multiple is 1, billing is exact. **Permitted values: any whole number from 1 to 100,000** (the settings screen offers 1, 10, 20 and 50 as presets and also accepts a custom value). A **separate transport rounding multiple** (default 10, any whole number of 1 or more) is applied to the transport line item before it joins the voucher. The multiple in force is stored on each voucher when it is generated.
    - *Mathematical Formula:* 
-     $$\text{netDue} = \lceil \frac{\text{rawNetDue}}{M} \rceil \times M \quad \text{where } M \in \{1, 10, 20, 50\}$$
+     $$\text{netDue} = \lceil \frac{\text{rawNetDue}}{M} \rceil \times M \quad \text{where } M \in \mathbb{Z},\ 1 \le M \le 100{,}000$$
 6. **6-Tier Waterfall Precedence:** The strict hierarchical algorithm determining the exact fee amount for a student in a target month:
    - *Tier 1:* Student Month-Specific Override (Highest priority)
    - *Tier 2:* Student Recurring Override (All months)
@@ -133,12 +160,9 @@ The system enforces 12 granular permission domains across low, medium, and high-
    - `Partial`: Partially settled; $0 < \text{amountPaid} < \text{netDue}$.
    - `Paid`: Fully settled; $\text{amountPaid} \ge \text{netDue}$.
    - `Carried`: Left unpaid and rolled forward into a subsequent billing voucher as arrears; closed from further direct payment.
-   - `Reversed`: A payment previously collected against this voucher was revoked.
-9. **Defaulter Severity Buckets:**
-   - `Mild`: 1 month past due date without payment.
-   - `Moderate`: 2 consecutive billing months unpaid.
-   - `Severe`: 3 consecutive billing months unpaid.
-   - `Critical`: 4 or more consecutive billing months unpaid (automatically flags student for enrollment deactivation).
+   - `Reversed`: A reserved status for a cancelled voucher. No current screen sets it (vouchers are deleted instead), but the system still honours it: such a voucher is excluded from balance chains and the one-voucher-per-month rule, and it cannot be modified, reissued or receive payments.
+   - A voucher also has a type, `Monthly` or `Admission` (a one-time voucher issued before the student's billing start month).
+9. **Unpaid Months and Defaulters:** A defaulter is a student whose voucher still has an unpaid balance. Reports show the number of unpaid months per student. The Defaulters screen has three tabs: **Uncarried** (unpaid balances not yet rolled forward), **Zero due** and **Carried** (already rolled forward). There are no severity buckets and no automatic suspension of students for unpaid fees.
 10. **Downstream Cascade Resolution:** The mechanism whereby altering or rolling forward an unpaid balance automatically updates subsequent downstream vouchers already issued to that student, preventing double-counting or orphaned arrears.
 
 ---
@@ -181,10 +205,15 @@ The system enforces 12 granular permission domains across low, medium, and high-
 +-----------------------------------------------------------------------------------+
 ```
 
+The diagram shows the original fee lifecycle. Around it the system also has the Bank Statement upload plugin (feeds the Collections engine, COL-005), per-institution policy settings, and a separate platform owner area (6.10).
+
 ### 5.1 Architectural Invariants
-1. **Database as Single Source of Truth:** All institutional data, fee templates, transactions, and audit records must be persisted in an ACID-compliant database. Client applications must never maintain transient uncommitted financial state.
-2. **Transaction Isolation:** Financial operations—including batch voucher generation, payment collection, carry-forward balance transfers, and payment reversals—must execute within atomic database transactions.
-3. **Audit Immutability:** Audit records (`audit_log`) and ledger history entries (`student_account_history`) are strictly append-only. They cannot be updated or deleted through application interfaces or administrative endpoints.
+1. **Database as Single Source of Truth:** All institutional data, fee templates, transactions, and audit records are persisted in PostgreSQL. The client keeps no uncommitted financial state: after any data-changing action the screen waits for the server's confirmation and reloads from the database.
+2. **Transaction Isolation:** Financial operations—batch voucher generation, payment collection, carry-forward, payment reversal, bank statement posting and bank statement deletion—execute in atomic database transactions with row locks. Operations that touch a locked month are refused.
+3. **Audit Append-Only:** The application has no endpoint that edits an audit entry (`audit_logs`) or a ledger history entry (`student_account_history`). The only removal is an Admin-run retention purge of audit entries older than a chosen date; security, restore and cleanup entries are exempt from that purge.
+4. **Tenant Isolation:** Every business table carries an `institution_id`, and every query is scoped to the signed-in institution. Platform accounts and school accounts are separate and cannot be used in each other's area.
+5. **Optimistic Concurrency:** Editable master records (classes, families, students, buses, stops, transport assignments, fee templates, bank accounts) carry a `version`; a write based on an out-of-date version is rejected.
+6. **Self-Maintaining Schema:** The server creates and updates its own tables on start. There are no manual migration scripts.
 
 ---
 
@@ -193,51 +222,47 @@ The system enforces 12 granular permission domains across low, medium, and high-
 ### 6.1 Student Database & Family Household Management
 
 #### [STU-001] Student Registration & Profile Management
-- **Description:** Capture comprehensive student demographics, institutional identification, family links, and financial discount baselines.
-- **Preconditions:** Operator must hold `students:create` privilege; Class ID must exist.
-- **Main Success Scenario:**
-  1. Operator inputs student full name, roll number, gender, date of birth, admission date, class assignment, and emergency contact details.
-  2. Operator enters student ID / birth certificate number and parent national ID details.
-  3. Operator specifies `firstBillingMonth` (format: `YYYY-MM`), establishing the earliest period this student may be billed.
-  4. Operator specifies recurring `monthlyDiscount` (fixed amount in currency).
-  5. System validates that `regNo` is globally unique and persists the student with `status = 'Active'`.
+- **Description:** Capture student demographics, institutional identification, family links, and a recurring fee discount.
+- **Preconditions:** Operator holds `students.manage`; the class exists.
+- **Required fields:** Registration number, name, date of admission, first fee billing month (`YYYY-MM`), class, discount in fee (enter 0 if none), father name, father national ID, father contact mobile.
+- **Optional fields:** Date of birth, gender, student national ID, mother's name, national ID and phone, father's occupation, address, student mobile, notes, photo, family link, and up to three attached documents.
 - **Validation Rules:**
-  - `regNo` must be non-empty, unique (case-insensitive), and alphanumeric.
-  - `admissionDate` cannot be in the future.
-  - `monthlyDiscount` must be $\ge 0$.
-  - `firstBillingMonth` must conform to `YYYY-MM`.
+  - The registration number must be non-empty and unique within the institution (checked case-insensitively); a duplicate is rejected with "Duplicate Registration ID".
+  - The monthly discount must be $\ge 0$.
+  - `firstBillingMonth` must be a valid `YYYY-MM` month; no voucher is generated before it.
+- **Other actions:** Batch class promotion (`students.promote`) and deletion (`students.delete`, refused when voucher history exists). Bulk student import from CSV with a preview; an import that names a family that does not exist creates the family.
 
-#### [STU-002] Document Attachment Metadata
-- **Description:** Store verification metadata for student physical identification documents.
-- **Business Rules:** Supported document kinds are `BirthCertificate`, `StudentID`, `FatherNationalID`, `MotherNationalID`, `TransferCertificate`, and `Other`. The system stores the document title, file URL/path, verification timestamp, and verifying officer ID.
+#### [STU-002] Document Attachments
+- **Description:** Each student can carry up to three attached documents. Each stores a name, file data (or URL), file type, file size and upload date. There is no fixed list of document kinds and no verification workflow.
 
 #### [STU-003] Household / Family Management
-- **Description:** Group related students (siblings) under a unified Family Household.
+- **Description:** Group related students (siblings) under a Family.
 - **Business Rules:**
-  - A Family record contains `familyNo` (unique, e.g., `FAM-001`), `headName` (Father/Guardian), primary phone, emergency phone, and residential address.
-  - Multiple students may link to a single `familyId`.
-  - When viewing any student, the system displays their family group and computes consolidated arrears across all enrolled siblings.
+  - A Family record has a family number, head name (father or guardian), contact phone, father national ID, address and notes.
+  - Several students may link to one family. Creating and linking families needs `families.manage`; disbanding needs `families.delete`.
+  - A student's profile shows the linked family. The system does not compute a consolidated household balance.
 
-#### [STU-004] Student Status Lifecycle State Machine
+#### [STU-004] Student Status Lifecycle
 - **Allowed States:** `Active`, `Inactive`, `AutoDeactivated`, `Withdrawn`, `Graduated`.
 - **Transitions:**
-  - `Active` $\rightarrow$ `Inactive` / `Withdrawn` / `Graduated`: Operator action requiring `students:edit`.
-  - `Active` $\rightarrow$ `AutoDeactivated`: Automatically triggered by the system when a student's unpaid arrears reach `Critical` severity (4+ consecutive unpaid billing months).
-  - `AutoDeactivated` $\rightarrow$ `Active`: Permitted only when overdue arrears are either fully settled or officially adjusted, requiring `students:edit` authorization.
+  - Operators change a student's status on the student record or the account history screen (`students.manage`). Each change is written to the student's account history.
+  - `Active` → `AutoDeactivated`: set automatically for all active students of a class when that class is deactivated; reactivating the class restores them to `Active`.
+  - Unpaid fees never change a student's status automatically.
 
-#### [STU-005] Global Multi-Attribute Search & Directory Export
-- **Description:** Provide sub-millisecond search across active and historical rosters by Name, Registration Number, Roll Number, Family Number, and Parent Mobile Number. Support structured CSV export of student demographic directories.
+#### [STU-005] Search & Directory Export
+- **Description:** A global search across students by name, registration number, father name and mobile number, plus filters in the student directory and CSV export of student lists.
 
 ---
 
 ### 6.2 Academic Classes & Baseline Structure
 
-#### [CLA-001] Class & Section Configuration
-- **Description:** Manage institutional grade levels and base academic tuition.
-- **Attributes:** Class Name (e.g., "Grade 5-A"), Numeric Grade Level, Display Sequence/Sort Order, Base Monthly Tuition Fee (`baseTuitionFee`), and Maximum Capacity.
+#### [CLA-001] Class Configuration
+- **Description:** Manage grade levels and their standard monthly tuition.
+- **Attributes:** Class name, monthly fee, display order, and an active flag.
 - **Business Rules:**
-  - Base tuition fee must be $\ge 0$.
-  - Deleting a class is prohibited if active students are assigned to it.
+  - Monthly fee must be $\ge 0$.
+  - A class cannot be deleted while any student record, including inactive ones, still references it; reassign them first. Deleting needs `classes.delete`.
+  - Deactivating a class sets its active students to `AutoDeactivated`; reactivating restores them.
 
 ---
 
@@ -261,21 +286,21 @@ The system enforces 12 granular permission domains across low, medium, and high-
     Else if exists FeeTemplate(studentId == NULL AND classId == NULL AND month == 'all'):
       Use Global Baseline Template
     Else:
-      Fallback to Class.baseTuitionFee (for Tuition) or 0 (for other heads)
+      Fallback to Class.monthlyFee (for Tuition) or 0 (for other heads)
   ```
 
 #### [FEE-002] 9-Item Particulars Roster
 - **Description:** Vouchers and templates support exactly 9 distinct fee particular heads:
   1. `Tuition`: Regular monthly academic instruction fee.
   2. `Transport`: Dynamic transportation fee derived from bus logistics module.
-  3. `Flex1`: Configurable Institutional Head 1 (Default label: "Exam Fee").
-  4. `Flex2`: Configurable Institutional Head 2 (Default label: "Lab / Computer Fee").
-  5. `Flex3`: Configurable Institutional Head 3 (Default label: "Sports & Activities").
-  6. `Flex4`: Configurable Institutional Head 4 (Default label: "Utility / Maintenance").
+  3. `Flex1`: Configurable head 1 (default label: "Admission Fee").
+  4. `Flex2`: Configurable head 2 (default label: "Registration Fee").
+  5. `Flex3`: Configurable head 3 (default label: "Exam Fee").
+  6. `Flex4`: Configurable head 4 (default label: "Other").
   7. `Discount`: Total student concession (aggregating waterfall discount and sibling rules).
   8. `PreviousBalance`: Arrears rolled forward from preceding billing cycles.
   9. `Fine`: Surcharge for late payment or disciplinary penalties.
-- **Display Ordering:** Each particular stores a persistent `sortOrder` integer. Printable vouchers must render rows strictly in ascending `sortOrder`.
+- **Display Ordering:** Each fee template stores a `sortOrder`; the order set in Settings (Fee Templates) decides the order of rows on a printed voucher. Labels can be renamed per template, per class or per student.
 
 #### [FEE-003] Bulk CSV Template Override Import
 - **Description:** Ingest student-specific overrides in bulk via CSV.
@@ -286,411 +311,850 @@ The system enforces 12 granular permission domains across low, medium, and high-
 ### 6.4 Voucher Generation, Calculation & 3-Copy Bank Challan Engine
 
 #### [VOU-001] Batch Monthly Voucher Generation Wizard
-- **Description:** Mass-generate monthly fee vouchers for all active students or selected classes for a target billing month.
-- **Preconditions:** Operator holds `vouchers:generate` privilege; target month is not locked under Month-End Closure.
+- **Description:** Generate monthly fee vouchers for all active students or selected classes for a target billing month.
+- **Preconditions:** Operator holds `fees.generate`; the target month is not locked.
 - **Pre-Execution Conflict Detection:**
-  - Detect students who already have an issued voucher for the target month (prevents duplicate billing).
-  - Detect students whose `admissionDate` or `firstBillingMonth` is after the target month (excluded).
-  - Detect students with `status != 'Active'`.
-  - Calculate prior-month uncollected balances to flag arrears.
+  - Students who already have a voucher for the target month are skipped. A student can have only one voucher per month that is not `Reversed`.
+  - Students whose first billing month is after the target month are excluded.
+  - Students whose status is not `Active` are excluded.
+  - Prior-month arrears are carried according to the voucher rules in VOU-006.
 
 #### [VOU-002] Mathematical Calculation & Net Due Rounding Algorithm
 - **Raw Fee Summation:**
   $$\text{grossPositive} = \text{Tuition} + \text{Transport} + \text{Flex1} + \text{Flex2} + \text{Flex3} + \text{Flex4} + \text{PreviousBalance} + \text{Fine}$$
   $$\text{rawNetDue} = \max(0, \text{grossPositive} - \text{Discount})$$
-- **Mandatory Currency Rounding:**
-  The system rounds $\text{rawNetDue}$ **UP** to the nearest configured institutional multiple:
+- **Currency Rounding:**
+  The system rounds $\text{rawNetDue}$ **UP** to the nearest multiple $M$ in force:
   $$\text{netDue} = \text{roundUpToMultiple}(\text{rawNetDue}, M)$$
-  **Where $M$ is strictly restricted to the configuration set:**
-  $$M \in \{1, 10, 20, 50\}$$
+  **Where $M$ is a whole number from 1 to 100,000.** Rounding can be turned off in Settings, which is the same as $M = 1$. The multiple used is stored on the voucher. Transport is rounded separately (see TRN-003).
   - *Example 1:* If $M = 10$ and $\text{rawNetDue} = 4,521 \implies \text{netDue} = 4,530$.
   - *Example 2:* If $M = 20$ and $\text{rawNetDue} = 4,521 \implies \text{netDue} = 4,540$.
   - *Example 3:* If $M = 50$ and $\text{rawNetDue} = 4,521 \implies \text{netDue} = 4,550$.
   - *Example 4:* If $M = 1$ and $\text{rawNetDue} = 4,521 \implies \text{netDue} = 4,521$.
 
-#### [VOU-003] Due Date & Late Fee Application
-- **Issue Date:** First calendar day of the billing month or actual generation date.
-- **Due Date:** Configurable day-of-month offset (e.g., 10th of the billing month).
-- **Late Fee Rate:** Configurable fixed surcharge (e.g., 200 currency units) or daily rate added to total payable after the due date.
+#### [VOU-003] Due Date & Late Fee
+- **Issue Date:** The date the voucher is generated for its billing month.
+- **Due Date:** A default due day of the month (1 to 31, default 15) can be switched on in Settings; otherwise the operator chooses the date. Operators with `fees.edit` can change a voucher's due date.
+- **Late Fee:** A default late fee amount is set in Settings and stored on each voucher as its late-fee rate. The late fine that applies after the due date is the voucher's `Fine` line item if there is one, otherwise the late-fee rate rounded up to the voucher's rounding multiple. The voucher shows **Payable after due date** = net due + that fine.
 
-#### [VOU-004] Standard 3-Copy Bank Challan Physical Printout
-- **Page Layout:** A4 Landscape orientation subdivided into three equal vertical counterfoils:
-  1. **Bank Copy:** Retained by the collecting financial institution.
-  2. **Institute Copy:** Returned to the school accounts desk with the bank stamp.
-  3. **Student Copy:** Retained by the student/guardian as proof of payment.
-- **Counterfoil Contents:**
-  - Header: School Name, Campus Address, Contact Phone, Tax/Registration ID.
-  - Voucher Identity: Voucher Serial Number, Barcode, Issue Date, Due Date, Validity Date.
-  - Student Demographics: Name, Registration Number, Class, Section, Family Number.
-  - Itemized Financial Table: 9 particulars with individual amounts and bold Total Net Due.
-  - Bank Accounts Roster: Approved deposit bank titles, account numbers, and branch IBANs.
-  - Bilingual Payment Instructions:
-    - **English (LTR):** Standard deposit rules, late fee deadlines, and cheque clearance notices.
-    - **Right-to-left (RTL):** Optional bank teller and guardian instructions in any right-to-left script (Arabic, Urdu, Hebrew, ...).
-  - Authorized Signatures: Blank counterfoil signature blocks for Cashier/Teller and Depositor.
+#### [VOU-004] 3-Copy Bank Challan Printout
+- **Page Layout:** A4 landscape with three equal copies side by side (Bank, Institute, Student). The copy order and which copies are included by default are set in Settings (Voucher Print Layout), and the operator can change the selection when printing. A dashed tear-off line runs between neighbouring copies.
+- **Style:** Printer-friendly black and white. Text is black or dark grey; light grey fills mark the student box, the particulars header and the net due row; borders are light grey. Copy badges, the date row, the payable-after-due row and the bank box have no fill. One font family with three sizes. The on-screen preview and the PDF use the same style definitions, so they match.
+- **Copy Contents (top to bottom):**
+  - Copy badge (BANK COPY, INSTITUTE COPY or STUDENT COPY) and the voucher number.
+  - Institute logo (unchanged), institute name, address, and "FEE VOUCHER • MONTH".
+  - Student particulars box, one row each, in this order: Student Name, Father Name, Registration No, Class, with the value on the same line as its heading and the values aligned.
+  - Issue Date and Due Date.
+  - Particulars table: header "Particulars" and "Amount (currency code)", then each fee head with a number only (credits show a minus sign), then NET DUE AMOUNT and PAYABLE AFTER DUE DATE. The currency code appears only in the table header, the net due amount and the payable-after-due amount.
+  - Bank box for the institution's default active bank account: bank name, account number, title, branch code, English instructions (left to right) and optional instructions in a right-to-left script.
+  - Signature lines: "Bank Stamp" and "Accounts Office".
+- **Output:** Preview in the application, save as PDF, print, or export many vouchers as one PDF or as a ZIP of PDFs. There is no barcode, tax number or section on the voucher.
 
-#### [VOU-005] Admission Voucher Engine
-- **Description:** Ability to generate a one-off pre-enrollment voucher covering admission fees, registration charges, and first-term security deposits separate from regular monthly runs.
+#### [VOU-005] Admission Voucher
+- **Description:** A one-time voucher of type `Admission`, issued before the student's first billing month (admission and registration charges), separate from monthly runs. An admission voucher cannot be reissued.
+
+#### [VOU-006] Voucher Generation Rules (Settings → Voucher Rules)
+- **Prior-month rule** (generating a month earlier than the student's newest voucher): `strict` blocks it while newer vouchers exist; `recalculate` generates it and updates the previous balances of the later vouchers.
+- **Skipped-month rule** (generating a month when earlier months were never issued): `strict` blocks it; `warning` asks for confirmation that the skipped months stay unbilled; `allow` generates it without a prompt.
+- **Deletion rule** (deleting a voucher when newer vouchers exist): `cascade` deletes the later vouchers of that student as well; `auto-heal` deletes only the chosen voucher and recalculates the later ones; `manual` (reverse order) refuses until the newer vouchers have been deleted from newest to oldest.
+- Deleting needs `fees.delete`. A voucher in a locked month cannot be created, edited or deleted.
+
+#### [VOU-007] Voucher Editing and Reissue
+- With `fees.edit` an operator can change line items, discounts and the due date of a voucher that is not `Carried` or `Reversed` and not in a locked month. Later vouchers are recalculated so balances stay consistent.
+- A voucher can be reissued (regenerated from current templates) unless it is `Carried`, `Reversed` or an `Admission` voucher.
 
 ---
 
 ### 6.5 Collections, Cashiering & Payment Reconciliation
 
 #### [COL-001] Single Voucher Payment Settlement
-- **Description:** Record cash, cheque, or electronic bank receipts against an issued voucher.
-- **Fields:** Payment Date, Amount Paid, Payment Mode (`Cash`, `BankTransfer`, `Cheque`, `Online`), Bank Reference / Cheque Number, Cashier Notes.
+- **Description:** Record a payment against a voucher.
+- **Permission:** `fees.collect`.
+- **Fields:** Payment date, amount, payment mode, reference number, notes, and optional late fine added.
+- **Payment modes:** `SchoolCashier` (cash at the school counter), `BankDeposit` (default; cheques are deposited to the school account and recorded here) and `OnlineTransfer`.
 - **Validation & State Transitions:**
-  - If $\text{Amount Paid} \le 0$, reject transaction.
-  - If $\text{Amount Paid} < \text{netDue} - \text{amountPaid}$, voucher transitions to `Partial`.
-  - If $\text{Amount Paid} \ge \text{netDue} - \text{amountPaid}$, voucher transitions to `Paid`.
-  - System generates a unique `collectionNo` and child `transactionNo`.
-  - System recalculates student real-time ledger balance.
+  - The amount must be greater than zero.
+  - A payment is accepted only against the student's **newest** voucher that is not `Reversed`. A `Carried` voucher refuses payment and points to the voucher its balance moved to; a `Reversed` voucher refuses payment; a voucher in a locked month refuses payment.
+  - If the paid amount is less than the balance the voucher becomes `Partial`; if it covers the balance the voucher becomes `Paid`.
+  - Each save creates a collection (`collectionNo`) with one or more transactions (`txnNo`), recalculates the voucher chain and writes an audit entry.
 
-#### [COL-002] Instant Payment Receipts
-- **Description:** Immediately upon recording a collection, generate a printable receipt:
-  - **Compact POS Slip:** 80mm thermal receipt format for cash counter handoff.
-  - **Standard A4 Receipt:** Formal stamped institutional voucher slip.
+#### [COL-002] Payment Receipts
+- **Description:** After a collection the operator can preview and print a receipt in one of three layouts: a dual-copy sheet, a single copy, or a compact thermal-width slip. Receipts show the bank details only for payment modes that go through the school account.
 
-#### [COL-003] Bulk CSV Collections Processing Engine
-- **Description:** Automated reconciliation of bank scroll sheets / payment spreadsheets.
-- **Header Mapping:** Auto-detects columns for Student ID / Reg No, Paid Amount, Fine, Payment Date, Payment Mode, and Reference Number.
+#### [COL-003] Bulk CSV Collections
+- **Description:** Reconcile a payment spreadsheet.
+- **Header Mapping:** Columns are detected automatically for registration number, paid amount, fine, payment date, payment mode and reference number. Payment mode text is matched to the three modes ignoring case, spaces, hyphens and underscores.
 - **Two-Tier Validation Workflow:**
-  1. **Pre-Import Analysis & Dry-Run Preview Table:**
-     - Evaluates every row against the active student database.
-     - Unmatched Student IDs / Reg Nos are flagged as **Invalid**.
-     - System displays an amber tag: `No student found with Reg # "<ID>"`.
-     - Checkboxes for invalid rows are **locked in the unchecked state**, preventing batch inclusion.
-     - "Toggle Select All" skips invalid rows automatically.
-  2. **Atomic Batch Execution:**
-     - Only checked, valid rows are submitted.
-     - Executes inside a single transaction, creating parent `FeeCollection` and child `PaymentTransaction` records.
-     - Skips invalid rows with logged error diagnostics without aborting valid entries.
+  1. **Dry-run preview:** every row is checked against the student database and the student's newest voucher. A row is **invalid** when the registration number is unknown, there is no voucher for the month, the voucher is carried or reversed, it is not the student's newest voucher, the amount is not above zero, or the payment mode is not one of the three modes. Invalid rows show their reason (for example `No student found with Reg # "<ID>"`). The preview counts valid, duplicate and invalid rows. A registration number that appears twice in the file is flagged as a duplicate but remains importable, since two payments for one student can be legitimate. Each valid row shows whether it clears the balance, is partial, or is an overpayment.
+  2. **Atomic batch execution:** the confirm button stays disabled while any row is invalid, so the operator corrects the file and loads it again. Only checked rows are submitted, and they are posted in a single transaction as one bulk-import collection.
 
-#### [COL-004] Payment Reversal / Voiding Workflow (High Risk)
-- **Description:** Authorizes high-level accountants to revoke erroneous collections.
-- **Behavior:** Revokes transaction, subtracts paid amount from voucher, restores voucher status to `Issued` or `Partial`, re-establishes student arrears balance, and writes a mandatory audit log entry with operator justification.
+#### [COL-004] Payment Reversal (High Risk)
+- **Description:** Undo an erroneous collection. Requires `fees.reverse`.
+- **Behavior:** Removes the payments of that collection, recalculates the affected vouchers (including later ones in the chain) so statuses and balances return to what they were without the payment, and writes an audit entry. A collection in a locked month cannot be reversed.
+
+#### [COL-005] Bank Statement Upload (Plugin)
+- **Description:** Load a bank statement, match each credit to a student, and post the matches as collections through the same fee engine as COL-001. Screen: Fee Operations → Bank Statements. Every route requires `fees.collect`.
+- **Upload:** The operator picks a fee month and a file in PDF, CSV or XLSX format. The system computes a hash of the file and a fingerprint for each transaction.
+  - A file whose bytes are identical to one already loaded is **rejected at upload**, as is a file in which every transaction is already known.
+  - Individual transactions already seen in an earlier statement are marked `duplicate` and cannot be posted twice.
+  - If the layout is not recognised the upload is recorded as failed, with the reason shown.
+- **Parsing:** Generic adapters for PDF, CSV and XLSX extract credit transactions (date, amount, description, reference, balance). The original file is stored in the database.
+- **Transaction statuses:** `pending` → `assigned` (a student chosen) → `applied` (posted); or `ignored` (with a reason) or `duplicate`.
+- **Assignment:** The operator assigns each credit to a student on a keyboard-driven screen. The system suggests students from words, phrases and numbers learned from earlier assignments of the same narration. For each row the operator also chooses the payment mode from a drop-down, pre-selected by a guess from the narration (marked "guessed"), and can split an amount between dues and late fine.
+- **Posting:** "Review & Apply Collections" opens a confirmation dialog that shows totals only (no student list). On confirmation the server posts all assigned rows in one transaction, linking each transaction to its collection, payment and voucher.
+- **Delete (hard, cascading):** A statement can be deleted only when none of its collections falls in a locked month. Deletion runs in one database transaction that reverses every posted collection (as in COL-004), removes the transactions, events, learned suggestions and the stored file, and writes an audit entry, so the system returns to the state it had before the statement was uploaded. Reversing posted payments additionally requires `fees.delete`. A dry-run preview shows exactly what will be removed.
+- **Confirmation model:** Every change waits for the server's confirmation and the screen is then reloaded from the database; the screen never edits its own copy of the data. Only one write runs at a time.
 
 ---
 
-### 6.6 Defaulters Management, Aging & Month-End Closure Wizard
+### 6.6 Defaulters Management, Carry-Forward & Month-End Closure
 
-#### [DEF-001] Automated Defaulter Classification & Aging Engine
-- **Aging Severity Calculation:**
-  Evaluates all students with unpaid voucher balances as of the current date:
-  - **Mild (1 Month Overdue):** Due date passed; payment missing for current cycle.
-  - **Moderate (2 Months Overdue):** Two consecutive billing months unpaid.
-  - **Severe (3 Months Overdue):** Three consecutive billing months unpaid.
-  - **Critical (4+ Months Overdue):** Four or more billing months unpaid; student marked for administrative suspension.
+#### [DEF-001] Defaulters Register
+- **Description:** The Defaulters & Arrears screen lists students whose vouchers still have an unpaid balance, in three tabs: **Uncarried** (balance not yet rolled forward), **Zero due** and **Carried** (already rolled forward). It supports class filtering, search, sorting, paging, CSV and PDF export, and bulk selection.
+- **Reports:** The Outstanding Arrears report shows each student's total outstanding and the number of months unpaid.
+- **No automatic action:** The system does not classify students into severity levels and does not suspend students for unpaid fees.
 
 #### [DEF-002] Unpaid Voucher Carry-Forward & Debt Rolling
-- **Description:** When rolling uncollected fees into a new billing cycle, the system moves the outstanding debt into the next voucher as `PreviousBalance`.
+- **Permission:** `defaulters.manage`.
+- **Description:** Move uncollected fees into the next billing voucher as `PreviousBalance`.
 - **Workflow:**
-  1. Source voucher outstanding balance is tallied: $\text{unpaidBalance} = \text{netDue} - \text{amountPaid}$.
-  2. Operator can optionally apply a late penalty surcharge (`carriedLateFine`).
-  3. Source voucher status transitions to `Carried`.
-  4. Next month's voucher is created or updated with `PreviousBalance = unpaidBalance + carriedLateFine`.
-  5. Downstream Cascade Healing: If the destination month voucher already exists, its particulars are updated in place, recomputing `netDue` with the configured rounding multiple.
-- **Undo Carry-Forward:** Permits reversal of rolled balance if executed in error before the destination voucher is settled.
+  1. The source voucher's outstanding balance is tallied: $\text{unpaidBalance} = \text{netDue} - \text{amountPaid}$.
+  2. The operator can optionally apply a late fine (`carriedLateFine`), defaulting to the configured late fee.
+  3. The source voucher becomes `Carried`.
+  4. The next month's voucher is created or updated with `PreviousBalance = unpaidBalance + carriedLateFine`, recomputing `netDue` with the rounding multiple.
+  5. **Downstream cascade:** if later vouchers already exist, they are recalculated in order.
+- **Undo:** A carry-forward can be undone, individually or in bulk, subject to the downstream check that the destination voucher has not been settled.
 
-#### [DEF-003] Month-End Financial Closure & Period Locking Wizard
-- **Description:** Formal institutional accounting mechanism to close and permanently seal a historical billing period.
-- **Pre-Closure Audit Invariant:**
-  The wizard audits all vouchers for the period. If any uncollected vouchers remain that have **not** been either settled (`Paid`) or rolled forward (`Carried`), the system blocks month closure with a validation error:
-  `"Cannot close month: X vouchers remain in Issued/Partial state. All unpaid vouchers must be settled or carried forward before sealing."`
-- **Sealing Effect:**
-  Once sealed, the month is locked. The system rejects any attempts to:
-  - Generate new vouchers for that month.
-  - Edit template overrides or line items for that month.
-  - Delete vouchers or alter historical fee configurations.
+#### [DEF-003] Month Locking (Month-End Wizard)
+- **Description:** Lock a billing month so its figures cannot change. Screen: Month End Wizard.
+- **Locking:** Requires `defaulters.manage`. The server refuses with a message listing sample voucher numbers when any voucher in that month still has an unpaid balance: "`<month>` cannot be locked: N voucher(s) still have an unpaid balance (...). Collect payment or carry the balance forward first." Locking records who locked it and optional notes, and is audited.
+- **Effect of a lock:** The system refuses to create, edit, reissue or delete vouchers in that month, record or reverse payments for it, and delete a bank statement that touches it. Messages tell the operator to ask an Admin to unlock the month.
+- **Unlocking:** Only an `Admin` can unlock, a reason is required, and the newest locked month must be unlocked first (a month cannot be unlocked while later months are locked). Unlocking is audited.
 
 ---
 
 ### 6.7 Transportation Logistics & Automated Fee Calculation
 
 #### [TRN-001] Fleet Vehicle & Bus Stop Management
-- **Bus Entity:** Bus Identifier (e.g., "Bus-04"), Vehicle Registration Plate, Model/Make, Driver Full Name, Driver Mobile Phone Number, Route Name, and Seating Capacity.
-- **Bus Stop Entity:** Stop Name, Geolocation / Landmark Reference, Display Sequence on Route, and Base Monthly Stop Fare (`fare`).
+- **Permissions:** view `transport.view`; add and edit `transport.manage`; remove `transport.delete`.
+- **Bus:** Bus number, model, registration number, driver name, driver phone, route name, active flag and display order.
+- **Bus Stop:** Name, area, landmark, monthly fare and display order.
 
 #### [TRN-002] Month-Scoped Student Transport Assignments
-- **Description:** Transport allocations are assigned per student per billing month, accommodating seasonal changes, vacation waivers, and seat shifts.
-- **Attributes:** `studentId`, `month`, `busId`, `stopId`, `tripType` (`RoundTrip` | `OneWay`), `daysCharged` (integer, 1–30), and `discount` (currency waiver).
+- **Description:** Transport is assigned per student per billing month, accommodating seasonal changes and seat shifts.
+- **Attributes:** student, month, bus, stop, trip type (`RoundTrip` or `OneWay`), days charged (default: every day of the month; limited to 0 to the number of days in the month), discount (currency waiver), and an active flag.
 
 #### [TRN-003] Dynamic Transport Fee Calculation Formula
-- When a voucher is generated, the `Transport` line item is dynamically computed:
-  $$\text{tripFactor} = \begin{cases} 1.0 & \text{if } \text{tripType} = \text{'RoundTrip'} \\ 0.5 & \text{if } \text{tripType} = \text{'OneWay'} \end{cases}$$
-  $$\text{baseProrated} = \text{Stop.fare} \times \text{tripFactor} \times \left( \frac{\text{daysCharged}}{30} \right)$$
-  $$\text{TransportFee} = \max(0, \text{baseProrated} - \text{discount})$$
-- The resulting `TransportFee` is injected directly into the student's voucher particulars roster.
+- When a voucher is generated, the `Transport` line item is computed:
+  $$\text{tripFactor} = \begin{cases} 1.0 & \text{RoundTrip} \\ 0.5 & \text{OneWay} \end{cases}$$
+  $$\text{raw} = \max(0,\ \text{Stop.monthlyFare} - \text{discount}) \times \frac{\text{daysCharged}}{\text{daysInMonth}} \times \text{tripFactor}$$
+  $$\text{TransportFee} = \text{roundUpToMultiple}(\text{raw},\ T)$$
+  where $T$ is the transport rounding multiple (default 10; 1 means exact billing). An inactive assignment or a missing stop gives 0.
+- The result is added to the voucher's particulars.
 
 #### [TRN-004] Transport Batch Operations
-- **Copy Roster Forward:** One-click cloning of all bus and stop assignments from Month $T$ into Month $T+1$.
-- **Bulk Days Adjustment:** Mass-update `daysCharged` across all students assigned to a specific bus route (e.g., during exam seasons or shortened winter months).
+- **Copy previous month:** Clone the assignments of the previous month into the active month.
+- **Bulk days adjustment:** Set days charged for all assignments of a month at once.
+- **CSV import:** Bulk import of stops and of student assignments, each with a preview before commit.
+- **Reordering:** Drag-and-drop ordering of buses and stops.
 
 ---
 
 ### 6.8 Reporting, Financial Analytics & Student Ledger
 
-#### [REP-001] Real-Time Student Fee Ledger (`StudentFeeLedger`)
-- Chronological double-entry running balance statement for an individual student:
-  - Displays Invoices (Debits), Payments (Credits), Concessions, Late Fines, and Net Balance.
-  - Filterable by date window and printable as a formal Statement of Account.
+#### [REP-001] Student Fee Ledger
+- Chronological statement for one student: vouchers (debits), payments (credits), fines and running balance; printable.
 
-#### [REP-002] Student Administrative History Timeline
-- Immutable timeline displaying life-cycle events:
-  - Admission, class promotions, family linking, transport changes, discount modifications, and account deactivations.
+#### [REP-002] Student Account History
+- A timeline of life-cycle events with categories `status`, `transport`, `academic`, `discount`, `family` and `enrollment`: status changes, class changes, family links, transport changes and discount changes, each with the previous and new value and the operator.
 
-#### [REP-003] Standard Management Reports
-1. **Outstanding Arrears Report:** Multi-level grouping (by Class, Section, Family) showing total billed, total collected, and outstanding balance with aging categorization.
-2. **Defaulter Roll Call:** Filterable list of students in Severe and Critical aging categories with guardian contact details for recovery outreach.
-3. **Daily Cashier Reconciliation:** Breakdown of cash, online transfers, and cheques received across any target date window with operator signatures.
-4. **Class-Wise Collection Performance:** Comparative collection percentages across all grade levels.
+#### [REP-003] Financial Reports (`fees.report`)
+1. **Class matrix** registers.
+2. **Outstanding arrears:** each student's total outstanding and months unpaid, with status filter and sorting, exportable to PDF and CSV.
+3. **Student fee ledgers** (REP-001).
+4. **Defaulters summaries** (DEF-001).
 
 ---
 
 ### 6.9 Security, Audit Trail & System Administration
 
-#### [SEC-001] Immutable Operator Audit Trail
-- System records every state change in an append-only log containing:
-  - Unique Log ID, Timestamp (UTC), Operator User ID, Operator Role, Client IP.
-  - Action Category (e.g., `VoucherGenerate`, `PaymentCollect`, `PaymentReverse`, `OverrideSave`, `CarryForward`, `MonthClose`).
-  - Target Entity ID (e.g., `VOU-00491`), Target Student Registration Number.
-  - Financial Delta: Previous Balance $\rightarrow$ New Balance, Amount Paid.
-  - Metadata payload capturing serialized JSON state deltas.
+#### [SEC-001] Operator Audit Trail
+- **Permissions:** view `audit.view`; CSV and PDF export `audit.export`.
+- Every state change is recorded in `audit_logs` with: timestamp (UTC), operator id, username, name and role, action type, action title, description, module (Collections, Vouchers, Defaulters, Students, Settings, Security, System), target id and label (voucher number, collection number, student registration number, user id, ...), billing month, amount, previous and new value, and a metadata payload.
+- **Action types:** `fine_modification`, `bulk_collection`, `collection_payment`, `collection_reversal`, `voucher_generation`, `voucher_edit`, `voucher_deletion`, `carry_forward`, `month_closure`, `student_discount`, `student_creation`, `student_update`, `student_bulk`, `student_deletion`, `operator_security`, `system_cleanup`, `system_restore`, `settings_change`. Bank statement actions are also recorded.
+- Actions taken by platform support staff on a school's accounts are recorded in the school's trail as "Platform support".
+- **Retention purge:** An operator with `settings.manage` can delete audit entries older than a chosen date (with a dry-run count first). Security, restore and cleanup entries are exempt. There is no other way to remove or edit an entry.
+- Student-level history is kept separately in `student_account_history` (REP-002).
 
-#### [SEC-002] Institutional Profile & Multi-Bank Setup
-- Institutional Name, Logo, Tax Registration Number, Physical Campus Address, Phone, Website.
-- Multi-Bank Configuration: Bank Name, Account Title, Account Number, Branch Code, IBAN, and Custom Challan Printing Instructions (English LTR and Urdu RTL).
+#### [SEC-002] Institutional Profile, Currency & Banks
+- **Campus profile:** Name, registration number, address, phone, email, website, logo, and the institution's **currency code** (shown on vouchers, receipts and reports).
+- **Bank accounts:** Any number per institution, each with bank name, account title, account number, branch code, optional logo, English (left-to-right) instructions, optional right-to-left instructions, an active flag and a default flag. The default active account is printed on vouchers.
+- **Appearance:** Theme settings for the screens.
+- Changes need `settings.manage` (viewing needs `settings.view`).
 
 #### [SEC-003] Configurable Financial Policy Rules
-- **Rounding Multiple Parameter:** Global configuration restricting net due rounding to:
-  $$\text{roundingMultiple} \in \{1, 10, 20, 50\}$$
-- **Prior-Month Generation Rule:** Controls behavior when generating Month $T$ while Month $T-1$ remains unpaid (`StrictBlock`, `WarnAndProceed`, `AutoRollArrears`).
-- **Skipped-Month Generation Rule:** Controls behavior when generating a future month leaving intervening months unbilled.
+- **Rounding:** an on/off switch and a multiple from 1 to 100,000 (presets 1, 10, 20, 50), and a separate transport rounding multiple.
+- **Default late fee** amount and **default due day** (with an on/off switch).
+- **Voucher rules:** prior-month, skipped-month and deletion rules (VOU-006).
+- **Print layout:** copy order and default copies (VOU-004).
+- **Fee templates:** global, class and student fee heads and labels (6-tier waterfall).
+- Policy changes are saved as a group after a confirmation that explains the consequence, and are audited.
 
-#### [SEC-004] Database Purge & Factory Reset Safeguards
-- Administrative utility allowing superusers to purge operational test data while preserving core institutional setup (classes, bank accounts, institute profile). Protected by high-risk dual confirmation barriers.
+#### [SEC-004] Authentication, Sessions & Operator Accounts
+- **Sign-in:** Username and password within an institution. Login attempts are rate-limited; the counters are stored in the database so the limit holds across several server instances.
+- **Session timeout:** After a period of inactivity (default 10 minutes, configurable from 1 to 180) the operator is signed out with an explanation.
+- **Accounts:** Created by an Admin (`users.manage`) or through an invitation code with an expiry date. Platform staff can issue a one-time temporary password that must be changed at next sign-in. Accounts can be deactivated.
+- **Passwords** are stored as hashes and are never written to the audit trail.
+
+#### [SEC-005] Backup, Restore & Data Cleanup
+- **Backup and restore** (`system.backup`): An Admin can download a full institutional data backup and restore the institution from a backup file (Settings → Database & Backups). A restore is audited. Server-level database backups are a separate deployment task (see `DEPLOYMENT.md`).
+- **Data cleanup** (`system.cleanup`): Selection-based clearing of operational data (students, vouchers, collections, classes, families, templates, transport, bank accounts, users), protected by confirmation steps and audited. An institution's deletion has its own confirmation dialog.
+
+---
+
+### 6.10 Multi-Institution Operation & Platform Owner Area
+
+#### [PLT-001] Multiple Institutions
+- One installation serves several institutions. Each has its own code, profile, currency, users, data and settings, and every row is tied to its `institution_id`. An institution can be suspended; a suspended institution cannot sign in and nothing is deleted.
+- Record numbers (voucher, collection and transaction numbers) come from a per-institution, per-year sequence.
+
+#### [PLT-002] Platform Area (`/platform`)
+- A separate sign-in, separate sessions and separate accounts (`platform_admins`) with roles `owner`, `support` and `observer` (see 3.1). The first owner is created on the server with `npm run platform:create-admin`.
+- **Dashboards:** Overview, API health, Database and Errors. They keep 14 days of request and database samples, 30 days of error events and 180 days of database size snapshots, and clean up after themselves.
+- **Schools:** list schools and their users; reset a user's password (one-time, shown once, valid 72 hours), sign a user out, deactivate or reactivate a user, suspend or reactivate a school.
+- **Platform audit log:** every platform action (`platform_audit_logs`); passwords are never recorded.
+- **Health endpoint:** `/api/health` reports `ok`, or `degraded` with HTTP 503 when the database cannot be reached.
 
 ---
 
 ## 7. Data Model Specification
 
-### 7.1 Entity-Relationship Schema Overview
+This section describes the PostgreSQL schema the server creates and maintains itself. Business tables carry `institution_id` and are always queried per institution. Editable master tables also carry `version` and `updated_at`.
+
+### 7.1 Entity-Relationship Overview
 
 ```
- [InstituteProfile] 1 --- * [BankAccount]
- 
- [SchoolClass] 1 --- * [Student]
- [Family]       1 --- * [Student]
- 
- [Student] 1 --- * [FeeTemplate]
- [Student] 1 --- * [FeeVoucher]
- [Student] 1 --- * [TransportAssignment]
- [Student] 1 --- * [StudentAccountHistory]
- 
- [FeeVoucher] 1 --- * [VoucherItem]
- [FeeVoucher] 1 --- * [PaymentTransaction]
- [FeeCollection] 1 --- * [PaymentTransaction]
- 
- [TransportBus]  1 --- * [TransportAssignment]
- [TransportStop] 1 --- * [TransportAssignment]
- 
- [AuditLog] (Global Append-Only Entity)
- [MonthClosureStatus] (Unique by Month)
+ [institutions] 1 --- * [users] / [operator_invites] / [user_sessions]
+      |
+      +--- * every business table below (institution_id)
+
+ [classes]  1 --- * [students] * --- 1 [families]
+ [students] 1 --- * [fee_templates]        (class, student or global level)
+ [students] 1 --- * [vouchers] 1 --- * [voucher_particulars]
+ [students] 1 --- * [transport_assignments] * --- 1 [buses]
+                                            * --- 1 [stops]
+ [collections] 1 --- * [transactions] * --- 1 [vouchers]
+ [students] 1 --- * [student_account_history]
+ [institutions] 1 --- * [locked_months] / [audit_logs] / [bank_accounts]
+
+ Bank statements:
+ [bank_statement_files] 1 --- * [bank_statement_uploads] 1 --- * [bank_statement_transactions]
+        transactions --> students, collections, transactions, vouchers (once applied)
+        [bank_statement_fragments] (learned matches)   [bank_statement_events] (history)
+
+ Platform area (separate from schools):
+ [platform_admins] 1 --- * [platform_sessions];  [platform_audit_logs], [platform_db_*], [platform_api_metrics], [platform_error_events]
 ```
 
-### 7.2 Detailed Logical Entities & Data Dictionary
+There is no `month_closures` table: locked months are rows in `locked_months`. Foreign keys connect students to classes and families (a deleted family is cleared from its students), vouchers to students, and transactions and assignments to their parents; transport assignments and fee templates are removed with their student or class, while a student with vouchers cannot be deleted. A shared `rate_limit_counters` table (key, count, reset time) backs login rate limiting across server instances.
 
-#### Entity: `institutes`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `name` | VARCHAR(255) | NOT NULL | Official school/college title |
-| `tagline` | VARCHAR(255) | NULL | Institutional slogan |
-| `address` | TEXT | NOT NULL | Physical campus address |
-| `phone` | VARCHAR(50) | NOT NULL | Contact telephone |
-| `email` | VARCHAR(100) | NULL | Official administrative email |
-| `website` | VARCHAR(100) | NULL | Web portal address |
-| `logo_url` | TEXT | NULL | Media storage URL for emblem |
-| `created_at` | TIMESTAMP | NOT NULL | Record creation timestamp |
-| `updated_at` | TIMESTAMP | NOT NULL | Record modification timestamp |
+### 7.2 Tables and Columns
 
-#### Entity: `bank_accounts`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `bank_name` | VARCHAR(100) | NOT NULL | Commercial bank title |
-| `account_title` | VARCHAR(150) | NOT NULL | Name on bank account |
-| `account_number` | VARCHAR(50) | NOT NULL | Account number |
-| `iban` | VARCHAR(50) | NULL | International Bank Account Number |
-| `branch_code` | VARCHAR(50) | NULL | Branch transit code |
-| `english_instructions` | TEXT | NULL | Deposit terms in English (LTR) |
-| `instructions_rtl` | TEXT | NULL | Deposit terms in a right-to-left script |
-| `is_active` | BOOLEAN | DEFAULT TRUE | Active payment channel flag |
+#### `institutions`
+One row per school. Holds the profile, currency, status (active or suspended) and a JSON settings document (rounding, due day, late fee, voucher rules, print layout, session timeout and similar policies).
 
-#### Entity: `school_classes`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `name` | VARCHAR(100) | NOT NULL, UNIQUE | Class display title (e.g. "Grade 1-A") |
-| `grade_level` | INTEGER | NOT NULL | Numeric academic progression tier |
-| `base_tuition_fee` | DECIMAL(12,2)| NOT NULL | Baseline tuition before overrides |
-| `sort_order` | INTEGER | NOT NULL | Rendering sequence order |
-| `capacity` | INTEGER | DEFAULT 40 | Target classroom seat count |
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `name` | VARCHAR(255) | NOT NULL |
+| `code` | VARCHAR(32) | NOT NULL, UNIQUE |
+| `registration_no` | VARCHAR(128) |  |
+| `address` | TEXT |  |
+| `phone` | VARCHAR(64) |  |
+| `email` | VARCHAR(128) |  |
+| `website` | VARCHAR(255) |  |
+| `currency` | VARCHAR(16) | default USD |
+| `logo_url` | TEXT |  |
+| `status` | VARCHAR(32) | default active |
+| `suspended_at` | TIMESTAMPTZ |  |
+| `suspended_by` | VARCHAR(128) |  |
+| `suspend_reason` | TEXT |  |
+| `settings` | JSONB | NOT NULL, default {} |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
 
-#### Entity: `families`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `family_no` | VARCHAR(50) | NOT NULL, UNIQUE | Household reference (e.g. "FAM-0012") |
-| `head_name` | VARCHAR(150) | NOT NULL | Father or primary guardian full name |
-| `primary_phone` | VARCHAR(50) | NOT NULL | Primary contact mobile |
-| `emergency_phone`| VARCHAR(50) | NULL | Secondary contact number |
-| `address` | TEXT | NULL | Residential address |
+#### `users`
+School operators. `role` is Admin, Accountant, Viewer or Custom; `permissions` is the list of permission codes.
 
-#### Entity: `students`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `reg_no` | VARCHAR(50) | NOT NULL, UNIQUE | Registration number (case-insensitive) |
-| `student_no` | INTEGER | NOT NULL, UNIQUE | Sequential institutional index |
-| `name` | VARCHAR(150) | NOT NULL | Student full name |
-| `father_name` | VARCHAR(150) | NOT NULL | Father/Guardian name |
-| `roll_no` | VARCHAR(50) | NULL | Classroom roll call tag |
-| `gender` | VARCHAR(20) | NOT NULL | Gender ('Male', 'Female', 'Other') |
-| `dob` | DATE | NOT NULL | Date of birth |
-| `admission_date` | DATE | NOT NULL | Date admitted to institution |
-| `first_billing_month` | VARCHAR(7) | NOT NULL | Inception billing cycle ('YYYY-MM') |
-| `class_id` | VARCHAR(64) | FK $\rightarrow$ `school_classes.id` | Current assigned class |
-| `family_id` | VARCHAR(64) | FK $\rightarrow$ `families.id`, NULL | Household association |
-| `monthly_discount` | DECIMAL(12,2)| DEFAULT 0.00 | Recurring fixed fee concession |
-| `status` | VARCHAR(30) | NOT NULL | 'Active', 'Inactive', 'AutoDeactivated', 'Withdrawn' |
-| `photo_url` | TEXT | NULL | Avatar image URL |
-| `student_national_id` | VARCHAR(50) | NULL | National identity / birth record number |
-| `father_national_id` | VARCHAR(50) | NULL | Father national ID card number |
-| `mother_national_id` | VARCHAR(50) | NULL | Mother national ID card number |
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `username` | VARCHAR(128) | NOT NULL |
+| `email` | VARCHAR(255) |  |
+| `password_hash` | TEXT | NOT NULL |
+| `full_name` | VARCHAR(128) | NOT NULL |
+| `role` | VARCHAR(32) | NOT NULL |
+| `permissions` | JSONB | default [] |
+| `preferences` | JSONB | default {} |
+| `status` | VARCHAR(32) | default active |
+| `must_change_password` | BOOLEAN | NOT NULL, default FALSE |
+| `temp_password_expires_at` | TIMESTAMPTZ |  |
+| `platform_locked` | BOOLEAN | NOT NULL, default FALSE |
+| `created_by` | VARCHAR(64) |  |
+| `last_login_at` | TIMESTAMPTZ |  |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
 
-#### Entity: `fee_templates`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `student_id` | VARCHAR(64) | FK $\rightarrow$ `students.id`, NULL | Specific student target (Tiers 1 & 2) |
-| `class_id` | VARCHAR(64) | FK $\rightarrow$ `school_classes.id`, NULL | Class cohort target (Tiers 3 & 4) |
-| `month` | VARCHAR(7) | NOT NULL | 'all' for recurring, or 'YYYY-MM' |
-| `kind` | VARCHAR(30) | NOT NULL | ParticularKind enum |
-| `label` | VARCHAR(100) | NOT NULL | Line-item title on challan |
-| `amount` | DECIMAL(12,2)| NOT NULL | Assigned currency rate |
-| `sort_order` | INTEGER | NOT NULL | Sequence position on voucher |
+#### `operator_invites`
+Time-limited invitation codes for new operators.
 
-#### Entity: `fee_vouchers`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `voucher_no` | VARCHAR(50) | NOT NULL, UNIQUE | Serial number (e.g. "FE2026-000123") |
-| `student_id` | VARCHAR(64) | FK $\rightarrow$ `students.id` | Target student |
-| `class_id` | VARCHAR(64) | FK $\rightarrow$ `school_classes.id` | Class at time of generation |
-| `month` | VARCHAR(7) | NOT NULL | Billing period ('YYYY-MM') |
-| `issue_date` | DATE | NOT NULL | Issuance date |
-| `due_date` | DATE | NOT NULL | Payment deadline |
-| `validity_date` | DATE | NOT NULL | Counter voucher expiration date |
-| `late_fee_rate` | DECIMAL(12,2)| DEFAULT 0.00 | Applicable late surcharge |
-| `rounding_multiple` | INTEGER | NOT NULL | Applied multiple: 1, 10, 20, or 50 |
-| `net_due` | DECIMAL(12,2)| NOT NULL | Final payable amount (rounded) |
-| `amount_paid` | DECIMAL(12,2)| DEFAULT 0.00 | Total settled to date |
-| `status` | VARCHAR(30) | NOT NULL | 'Issued', 'Partial', 'Paid', 'Carried', 'Reversed' |
-| `carried_late_fine` | DECIMAL(12,2)| DEFAULT 0.00 | Penalty rolled into arrears |
-| `notes` | TEXT | NULL | Administrative remarks |
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `invite_code` | VARCHAR(32) | NOT NULL, UNIQUE |
+| `full_name` | VARCHAR(128) | NOT NULL |
+| `assigned_role` | VARCHAR(32) | NOT NULL |
+| `permissions` | JSONB | default [] |
+| `expires_at` | TIMESTAMPTZ | NOT NULL |
+| `status` | VARCHAR(32) | default pending |
+| `created_by` | VARCHAR(64) | NOT NULL |
+| `created_at` | TIMESTAMPTZ | default NOW() |
 
-#### Entity: `voucher_items`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `voucher_id` | VARCHAR(64) | FK $\rightarrow$ `fee_vouchers.id` | Parent fee voucher |
-| `kind` | VARCHAR(30) | NOT NULL | ParticularKind enum |
-| `label` | VARCHAR(100) | NOT NULL | Line-item description |
-| `amount` | DECIMAL(12,2)| NOT NULL | Line-item currency amount |
-| `sort_order` | INTEGER | NOT NULL | Visual ordering index |
+#### `user_sessions`
+Signed-in school sessions.
 
-#### Entity: `fee_collections`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `collection_no` | VARCHAR(50) | NOT NULL, UNIQUE | Cashier receipt sequence number |
-| `date` | DATE | NOT NULL | Collection timestamp |
-| `total_amount` | DECIMAL(12,2)| NOT NULL | Aggregate currency received |
-| `payment_mode` | VARCHAR(30) | NOT NULL | 'Cash', 'BankTransfer', 'Cheque', 'Online' |
-| `reference_no` | VARCHAR(100) | NULL | Cheque/Scroll transaction reference |
-| `collected_by` | VARCHAR(64) | NOT NULL | Operator ID who received funds |
-| `notes` | TEXT | NULL | Reconciliation notes |
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `session_token` | VARCHAR(128) | PK |
+| `user_id` | VARCHAR(64) | NOT NULL, FK → users.id |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `expires_at` | TIMESTAMPTZ | NOT NULL |
+| `created_at` | TIMESTAMPTZ | default NOW() |
 
-#### Entity: `payment_transactions`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `collection_id` | VARCHAR(64) | FK $\rightarrow$ `fee_collections.id` | Parent collection batch/event |
-| `voucher_id` | VARCHAR(64) | FK $\rightarrow$ `fee_vouchers.id` | Target voucher credited |
-| `student_id` | VARCHAR(64) | FK $\rightarrow$ `students.id` | Credited student |
-| `transaction_no`| VARCHAR(50) | NOT NULL, UNIQUE | Individual transaction serial code |
-| `amount` | DECIMAL(12,2)| NOT NULL | Amount applied to this voucher |
-| `payment_mode` | VARCHAR(30) | NOT NULL | Transaction payment channel |
-| `payment_date` | DATE | NOT NULL | Date applied |
-| `status` | VARCHAR(30) | DEFAULT 'Completed' | 'Completed' or 'Reversed' |
+#### `system_sequences`
+Per-institution, per-year counters that produce voucher, collection and transaction numbers.
 
-#### Entity: `transport_buses`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `bus_number` | VARCHAR(50) | NOT NULL, UNIQUE | Bus name / code (e.g. "Bus-02") |
-| `registration_no`| VARCHAR(50) | NOT NULL | Official motor vehicle plate number |
-| `driver_name` | VARCHAR(150) | NOT NULL | Assigned driver full name |
-| `driver_phone` | VARCHAR(50) | NOT NULL | Driver contact telephone |
-| `route_name` | VARCHAR(150) | NOT NULL | Name of geographical route |
-| `capacity` | INTEGER | NOT NULL | Maximum passenger limit |
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `institution_id` | VARCHAR(64) | NOT NULL |
+| `prefix` | VARCHAR(16) | NOT NULL |
+| `year` | VARCHAR(8) | NOT NULL |
+| `last_value` | BIGINT | NOT NULL, default 0 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
 
-#### Entity: `transport_stops`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `name` | VARCHAR(150) | NOT NULL | Stop name / neighborhood |
-| `area` | VARCHAR(150) | NULL | Sector or locality |
-| `fare` | DECIMAL(12,2)| NOT NULL | Standard monthly base fare |
-| `sort_order` | INTEGER | NOT NULL | Sequence position along the route |
+#### `classes`
+Classes with their standard monthly fee. Master records carry `version` for optimistic concurrency.
 
-#### Entity: `transport_assignments`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `student_id` | VARCHAR(64) | FK $\rightarrow$ `students.id` | Assigned passenger |
-| `bus_id` | VARCHAR(64) | FK $\rightarrow$ `transport_buses.id` | Allocated vehicle |
-| `stop_id` | VARCHAR(64) | FK $\rightarrow$ `transport_stops.id` | Boarding/Disembarking station |
-| `month` | VARCHAR(7) | NOT NULL | Applicable month ('YYYY-MM') |
-| `trip_type` | VARCHAR(30) | NOT NULL | 'RoundTrip' or 'OneWay' |
-| `days_charged` | INTEGER | DEFAULT 30 | Active charging days (1–30) |
-| `discount` | DECIMAL(12,2)| DEFAULT 0.00 | Transport-specific concession |
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `name` | VARCHAR(255) | NOT NULL |
+| `monthly_fee` | NUMERIC | NOT NULL, default 0 |
+| `sort_order` | INTEGER | NOT NULL, default 0 |
+| `active` | BOOLEAN | NOT NULL, default TRUE |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
 
-#### Entity: `month_closures`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `month` | VARCHAR(7) | NOT NULL, UNIQUE | Sealed billing period ('YYYY-MM') |
-| `is_closed` | BOOLEAN | NOT NULL | Lock state |
-| `closed_at` | TIMESTAMP | NOT NULL | Sealing timestamp |
-| `closed_by` | VARCHAR(64) | NOT NULL | Operator who authorized closure |
-| `closure_notes` | TEXT | NULL | Reconciliation summary log |
+#### `families`
+Family households.
 
-#### Entity: `audit_logs`
-| Field Name | Data Type | Constraints | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | VARCHAR(64) | PK | Unique identifier |
-| `timestamp` | TIMESTAMP | NOT NULL | UTC event timestamp |
-| `action_type` | VARCHAR(50) | NOT NULL | Categorized operation keyword |
-| `user_id` | VARCHAR(64) | NOT NULL | Actor user identifier |
-| `user_name` | VARCHAR(150) | NOT NULL | Actor display name |
-| `user_role` | VARCHAR(50) | NOT NULL | Actor privilege tier |
-| `target_id` | VARCHAR(64) | NOT NULL | Target entity identifier |
-| `target_label` | VARCHAR(255) | NULL | Descriptive target name |
-| `month` | VARCHAR(7) | NULL | Related billing month |
-| `amount` | DECIMAL(12,2)| NULL | Monetary impact where applicable |
-| `metadata` | JSON / TEXT | NOT NULL | Pre/post serialized payload |
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `family_no` | VARCHAR(64) |  |
+| `head_name` | VARCHAR(255) | NOT NULL |
+| `contact_phone` | VARCHAR(64) |  |
+| `father_national_id` | VARCHAR(64) |  |
+| `address` | TEXT |  |
+| `notes` | TEXT |  |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `students`
+Student records. `status` is Active, Inactive, AutoDeactivated, Withdrawn or Graduated; documents are stored as JSON.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `student_no` | VARCHAR(64) |  |
+| `reg_no` | VARCHAR(64) |  |
+| `name` | VARCHAR(255) | NOT NULL |
+| `admission_date` | VARCHAR(32) |  |
+| `first_billing_month` | VARCHAR(16) |  |
+| `class_id` | VARCHAR(64) |  |
+| `monthly_discount` | NUMERIC | NOT NULL, default 0 |
+| `mobile_number` | VARCHAR(64) |  |
+| `notes` | TEXT |  |
+| `photo_url` | TEXT |  |
+| `dob` | VARCHAR(32) |  |
+| `gender` | VARCHAR(16) |  |
+| `student_national_id` | VARCHAR(64) |  |
+| `family_id` | VARCHAR(64) |  |
+| `address` | TEXT |  |
+| `father_name` | VARCHAR(255) |  |
+| `father_national_id` | VARCHAR(64) |  |
+| `father_phone` | VARCHAR(64) |  |
+| `father_occupation` | VARCHAR(255) |  |
+| `mother_name` | VARCHAR(255) |  |
+| `mother_national_id` | VARCHAR(64) |  |
+| `mother_phone` | VARCHAR(64) |  |
+| `documents` | JSONB | NOT NULL, default {} |
+| `status` | VARCHAR(32) | NOT NULL, default Active |
+| `created_date` | VARCHAR(32) |  |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `fee_templates`
+Fee heads at global (no class or student), class or student level; `month` is `all` for recurring or `YYYY-MM`. `default_amount` is the rate.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(128) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `kind` | VARCHAR(32) | NOT NULL |
+| `label` | VARCHAR(255) | NOT NULL |
+| `default_amount` | NUMERIC | NOT NULL, default 0 |
+| `sort_order` | INTEGER | NOT NULL, default 0 |
+| `class_id` | VARCHAR(64) |  |
+| `student_id` | VARCHAR(64) |  |
+| `month` | VARCHAR(16) |  |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `vouchers`
+Fee vouchers. `status` is Issued, Partial, Paid, Carried or Reversed; `voucher_type` is Monthly or Admission. At most one voucher per student and month that is not Reversed.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `voucher_no` | VARCHAR(64) |  |
+| `student_id` | VARCHAR(64) | NOT NULL |
+| `month` | VARCHAR(16) | NOT NULL |
+| `class_id` | VARCHAR(64) |  |
+| `issue_date` | VARCHAR(32) |  |
+| `due_date` | VARCHAR(32) |  |
+| `gross_total` | NUMERIC | NOT NULL, default 0 |
+| `discount_total` | NUMERIC | NOT NULL, default 0 |
+| `prev_balance` | NUMERIC | NOT NULL, default 0 |
+| `late_fee_rate` | NUMERIC | NOT NULL, default 0 |
+| `rounding_multiple` | NUMERIC |  |
+| `net_due` | NUMERIC | NOT NULL, default 0 |
+| `amount_paid` | NUMERIC | NOT NULL, default 0 |
+| `status` | VARCHAR(32) | NOT NULL, default Issued |
+| `voucher_type` | VARCHAR(32) |  |
+| `carry_forward_month` | VARCHAR(16) |  |
+| `carried_late_fine` | NUMERIC |  |
+| `fine_since_payment` | NUMERIC | NOT NULL, default 0 |
+| `notes` | TEXT |  |
+| `created_date` | VARCHAR(32) |  |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `voucher_particulars`
+Line items of a voucher (kind, label, amount, order).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `voucher_id` | VARCHAR(64) | NOT NULL, FK → vouchers.id |
+| `kind` | VARCHAR(32) | NOT NULL |
+| `label` | VARCHAR(255) | NOT NULL |
+| `amount` | NUMERIC | NOT NULL |
+| `sort_order` | INTEGER | NOT NULL, default 0 |
+
+#### `collections`
+Collection batches (one per counter payment, bulk import or bank statement posting).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `collection_no` | VARCHAR(64) |  |
+| `date` | VARCHAR(32) |  |
+| `total_amount` | NUMERIC | NOT NULL, default 0 |
+| `transaction_count` | INTEGER | NOT NULL, default 0 |
+| `notes` | TEXT |  |
+| `is_bulk_import` | BOOLEAN | NOT NULL, default FALSE |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+
+#### `transactions`
+Individual payments applied to vouchers. `payment_mode` is SchoolCashier, BankDeposit or OnlineTransfer.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `txn_no` | VARCHAR(64) |  |
+| `collection_id` | VARCHAR(64) |  |
+| `voucher_id` | VARCHAR(64) | NOT NULL |
+| `student_id` | VARCHAR(64) | NOT NULL |
+| `month` | VARCHAR(16) |  |
+| `amount` | NUMERIC | NOT NULL |
+| `fine_added` | NUMERIC |  |
+| `payment_mode` | VARCHAR(32) |  |
+| `reference_no` | VARCHAR(128) |  |
+| `notes` | TEXT |  |
+| `date` | VARCHAR(32) |  |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+
+#### `buses`
+Vehicles.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `bus_number` | VARCHAR(64) |  |
+| `model` | VARCHAR(128) |  |
+| `reg_number` | VARCHAR(64) |  |
+| `driver_name` | VARCHAR(255) |  |
+| `driver_phone` | VARCHAR(64) |  |
+| `route_name` | VARCHAR(255) |  |
+| `active` | BOOLEAN | NOT NULL, default TRUE |
+| `sort_order` | INTEGER | NOT NULL, default 0 |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `stops`
+Bus stops and their monthly fares.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `name` | VARCHAR(255) |  |
+| `area` | VARCHAR(255) |  |
+| `landmark` | VARCHAR(255) |  |
+| `monthly_fare` | NUMERIC | NOT NULL, default 0 |
+| `sort_order` | INTEGER | NOT NULL, default 0 |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `transport_assignments`
+Per student per month: bus, stop, trip type (RoundTrip or OneWay), days charged and discount.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `student_id` | VARCHAR(64) | NOT NULL |
+| `month` | VARCHAR(16) | NOT NULL |
+| `bus_id` | VARCHAR(64) |  |
+| `stop_id` | VARCHAR(64) |  |
+| `trip_type` | VARCHAR(32) |  |
+| `days_charged` | INTEGER | NOT NULL, default 0 |
+| `discount` | NUMERIC | NOT NULL, default 0 |
+| `active` | BOOLEAN | NOT NULL, default TRUE |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `bank_accounts`
+Bank accounts printed on vouchers; the default active account is used.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `bank_name` | VARCHAR(255) |  |
+| `title` | VARCHAR(255) |  |
+| `account_number` | VARCHAR(64) |  |
+| `branch_code` | VARCHAR(32) |  |
+| `instructions_ltr` | TEXT |  |
+| `instructions_rtl` | TEXT |  |
+| `instructions_line1` | TEXT |  |
+| `instructions_line2` | TEXT |  |
+| `logo_url` | TEXT |  |
+| `active` | BOOLEAN | NOT NULL, default TRUE |
+| `is_default` | BOOLEAN | NOT NULL, default FALSE |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `version` | INTEGER | NOT NULL, default 1 |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `audit_logs`
+Operator audit trail (see SEC-001).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `timestamp` | TIMESTAMPTZ | NOT NULL, default NOW() |
+| `operator_id` | VARCHAR(64) |  |
+| `operator_username` | VARCHAR(128) |  |
+| `operator_name` | VARCHAR(255) |  |
+| `operator_role` | VARCHAR(32) |  |
+| `action_type` | VARCHAR(64) | NOT NULL |
+| `action_title` | VARCHAR(255) |  |
+| `description` | TEXT |  |
+| `module` | VARCHAR(64) |  |
+| `target_id` | VARCHAR(128) |  |
+| `target_label` | VARCHAR(255) |  |
+| `month` | VARCHAR(16) |  |
+| `amount` | NUMERIC |  |
+| `previous_value` | TEXT |  |
+| `new_value` | TEXT |  |
+| `metadata` | JSONB |  |
+
+#### `student_account_history`
+Per-student event timeline (see REP-002).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `student_id` | VARCHAR(64) | NOT NULL |
+| `timestamp` | TIMESTAMPTZ | default NOW() |
+| `date` | VARCHAR(32) |  |
+| `category` | VARCHAR(32) |  |
+| `action_title` | VARCHAR(255) |  |
+| `description` | TEXT |  |
+| `previous_value` | TEXT |  |
+| `new_value` | TEXT |  |
+| `operator_name` | VARCHAR(255) |  |
+| `operator_role` | VARCHAR(32) |  |
+| `month` | VARCHAR(16) |  |
+| `metadata` | JSONB |  |
+
+#### `locked_months`
+Locked billing months per institution (see DEF-003).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `institution_id` | VARCHAR(64) | NOT NULL |
+| `month` | VARCHAR(16) | NOT NULL |
+| `locked_at` | TIMESTAMPTZ | default NOW() |
+| `locked_by` | VARCHAR(128) |  |
+| `locked_by_name` | VARCHAR(255) |  |
+| `notes` | TEXT |  |
+
+#### `bank_statement_files`
+The original uploaded statement file (bytes) and its hash; unique per institution and hash.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `file_hash` | CHAR(64) | NOT NULL |
+| `filename` | VARCHAR(255) | NOT NULL |
+| `mime_type` | VARCHAR(128) |  |
+| `size_bytes` | INTEGER | NOT NULL |
+| `content` | BYTEA | NOT NULL |
+| `created_at` | TIMESTAMPTZ | NOT NULL, default NOW() |
+
+#### `bank_statement_uploads`
+One row per loaded statement: fee month, adapter, bank, period, parse status, counts and who uploaded it.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `fee_month` | VARCHAR(7) | NOT NULL |
+| `filename` | VARCHAR(255) | NOT NULL |
+| `file_hash` | CHAR(64) | NOT NULL |
+| `file_id` | VARCHAR(64) | FK → bank_statement_files.id |
+| `adapter_id` | VARCHAR(64) |  |
+| `adapter_version` | VARCHAR(32) |  |
+| `bank_name` | VARCHAR(128) |  |
+| `account_number` | VARCHAR(64) |  |
+| `period_from` | VARCHAR(10) |  |
+| `period_to` | VARCHAR(10) |  |
+| `parse_status` | VARCHAR(16) | NOT NULL |
+| `parse_error` | TEXT |  |
+| `warnings` | JSONB | NOT NULL, default [] |
+| `total_credits` | INTEGER | NOT NULL, default 0 |
+| `new_count` | INTEGER | NOT NULL, default 0 |
+| `duplicate_count` | INTEGER | NOT NULL, default 0 |
+| `uploaded_by` | VARCHAR(64) |  |
+| `uploaded_by_name` | VARCHAR(255) |  |
+| `uploaded_at` | TIMESTAMPTZ | NOT NULL, default NOW() |
+
+#### `bank_statement_transactions`
+Credits from statements. `status` is pending, assigned, applied, ignored or duplicate; the fingerprint is unique per institution except for duplicates. Applied rows link to the collection, payment and voucher.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `upload_id` | VARCHAR(64) | NOT NULL, FK → bank_statement_uploads.id |
+| `row_index` | INTEGER | NOT NULL, default 0 |
+| `fingerprint` | CHAR(64) | NOT NULL |
+| `txn_date` | VARCHAR(10) | NOT NULL |
+| `amount` | NUMERIC(14,2) | NOT NULL |
+| `description` | TEXT | NOT NULL, default  |
+| `reference` | VARCHAR(255) |  |
+| `balance` | NUMERIC(16,2) |  |
+| `raw` | JSONB | NOT NULL, default {} |
+| `status` | VARCHAR(16) | NOT NULL, default pending |
+| `duplicate_of` | VARCHAR(64) |  |
+| `student_id` | VARCHAR(64) |  |
+| `assigned_by` | VARCHAR(64) |  |
+| `assigned_by_name` | VARCHAR(255) |  |
+| `assigned_at` | TIMESTAMPTZ |  |
+| `ignore_reason` | TEXT |  |
+| `ignored_by` | VARCHAR(64) |  |
+| `ignored_at` | TIMESTAMPTZ |  |
+| `collection_id` | VARCHAR(64) |  |
+| `payment_txn_id` | VARCHAR(64) |  |
+| `voucher_id` | VARCHAR(64) |  |
+| `dues_amount` | NUMERIC(14,2) |  |
+| `fine_amount` | NUMERIC(14,2) |  |
+| `payment_mode` | VARCHAR(16) |  |
+| `applied_by` | VARCHAR(64) |  |
+| `applied_by_name` | VARCHAR(255) |  |
+| `applied_at` | TIMESTAMPTZ |  |
+| `created_at` | TIMESTAMPTZ | NOT NULL, default NOW() |
+
+#### `bank_statement_fragments`
+What the matcher has learned: words, phrases and numbers from narrations linked to students.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | BIGSERIAL | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `student_id` | VARCHAR(64) | NOT NULL |
+| `fragment` | VARCHAR(60) | NOT NULL |
+| `kind` | VARCHAR(8) | NOT NULL |
+| `hits` | INTEGER | NOT NULL, default 1 |
+| `source_txn_id` | VARCHAR(64) |  |
+| `created_at` | TIMESTAMPTZ | NOT NULL, default NOW() |
+| `last_seen_at` | TIMESTAMPTZ | NOT NULL, default NOW() |
+
+#### `bank_statement_events`
+History of assign, ignore, apply and similar actions on statement transactions.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | BIGSERIAL | PK |
+| `institution_id` | VARCHAR(64) | NOT NULL, FK → institutions.id |
+| `upload_id` | VARCHAR(64) |  |
+| `txn_id` | VARCHAR(64) |  |
+| `action` | VARCHAR(24) | NOT NULL |
+| `from_student_id` | VARCHAR(64) |  |
+| `to_student_id` | VARCHAR(64) |  |
+| `user_id` | VARCHAR(64) |  |
+| `user_name` | VARCHAR(255) |  |
+| `detail` | JSONB | NOT NULL, default {} |
+| `at` | TIMESTAMPTZ | NOT NULL, default NOW() |
+
+#### `platform_admins`
+Platform staff (roles owner, support, observer).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `username` | VARCHAR(128) | NOT NULL |
+| `password_hash` | TEXT | NOT NULL |
+| `full_name` | VARCHAR(128) | NOT NULL |
+| `role` | VARCHAR(32) | NOT NULL |
+| `status` | VARCHAR(32) | NOT NULL, default active |
+| `last_login_at` | TIMESTAMPTZ |  |
+| `created_by` | VARCHAR(64) |  |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+| `updated_at` | TIMESTAMPTZ | default NOW() |
+
+#### `platform_sessions`
+Platform sessions.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `session_token` | VARCHAR(128) | PK |
+| `admin_id` | VARCHAR(64) | NOT NULL, FK → platform_admins.id |
+| `expires_at` | TIMESTAMPTZ | NOT NULL |
+| `created_at` | TIMESTAMPTZ | default NOW() |
+
+#### `platform_audit_logs`
+Platform action log.
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PK |
+| `timestamp` | TIMESTAMPTZ | NOT NULL, default NOW() |
+| `admin_id` | VARCHAR(64) |  |
+| `admin_username` | VARCHAR(128) |  |
+| `admin_role` | VARCHAR(32) |  |
+| `action_type` | VARCHAR(64) | NOT NULL |
+| `action_title` | VARCHAR(255) |  |
+| `description` | TEXT |  |
+| `target_institution_id` | VARCHAR(64) |  |
+| `target_user_id` | VARCHAR(64) |  |
+| `metadata` | JSONB |  |
+
+#### `platform_db_snapshots`
+Database size snapshots (kept 180 days).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `ts` | TIMESTAMPTZ | PK |
+| `payload` | JSONB | NOT NULL |
+
+#### `platform_api_metrics`
+Per-minute API request counts, errors and latency buckets (14 days).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `instance` | VARCHAR(64) | NOT NULL |
+| `minute` | TIMESTAMPTZ | NOT NULL |
+| `method` | VARCHAR(8) | NOT NULL |
+| `route` | VARCHAR(200) | NOT NULL |
+| `count` | INTEGER | NOT NULL, default 0 |
+| `errors_4xx` | INTEGER | NOT NULL, default 0 |
+| `errors_5xx` | INTEGER | NOT NULL, default 0 |
+| `total_ms` | BIGINT | NOT NULL, default 0 |
+| `max_ms` | INTEGER | NOT NULL, default 0 |
+| `buckets` | INTEGER[] | NOT NULL |
+
+#### `platform_error_events`
+Error events (30 days).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `id` | BIGSERIAL | PK |
+| `ts` | TIMESTAMPTZ | NOT NULL, default NOW() |
+| `instance` | VARCHAR(64) |  |
+| `kind` | VARCHAR(32) | NOT NULL |
+| `institution_id` | VARCHAR(64) |  |
+| `user_id` | VARCHAR(64) |  |
+| `method` | VARCHAR(8) |  |
+| `route` | VARCHAR(200) |  |
+| `status` | INTEGER |  |
+| `code` | VARCHAR(64) |  |
+| `message` | TEXT |  |
+| `request_id` | VARCHAR(32) |  |
+| `duration_ms` | INTEGER |  |
+| `meta` | JSONB |  |
+
+#### `platform_db_samples`
+Database health samples: latency, pool, connections, size, transaction counters (14 days).
+
+| Column | Type | Constraints |
+| :--- | :--- | :--- |
+| `instance` | VARCHAR(64) | NOT NULL |
+| `ts` | TIMESTAMPTZ | NOT NULL |
+| `ok` | BOOLEAN | NOT NULL |
+| `latency_ms` | INTEGER |  |
+| `pool_total` | INTEGER |  |
+| `pool_idle` | INTEGER |  |
+| `pool_waiting` | INTEGER |  |
+| `connections` | INTEGER |  |
+| `db_size_bytes` | BIGINT |  |
+| `xact_commit` | BIGINT |  |
+| `xact_rollback` | BIGINT |  |
+| `deadlocks` | BIGINT |  |
+| `blks_hit` | BIGINT |  |
+| `blks_read` | BIGINT |  |
+| `error` | TEXT |  |
 
 ---
 
@@ -698,52 +1162,75 @@ The system enforces 12 granular permission domains across low, medium, and high-
 
 | Rule ID | Domain | Name | Formal Rule Definition |
 | :--- | :--- | :--- | :--- |
-| **BR-FEE-001** | Fee Math | **Rounding Multiple Constraint** | The net due amount of any generated or manually adjusted fee voucher must be rounded UP to the nearest multiple $M \in \{1, 10, 20, 50\}$. Values outside this set are prohibited. |
-| **BR-FEE-002** | Fee Math | **Non-Negative Net Due** | Net payable amount on a voucher cannot be negative: $\text{netDue} \ge 0$. If total deductions exceed charges, $\text{netDue} = 0$. |
-| **BR-FEE-003** | Waterfall | **Override Exclusivity** | More specific tiers in the 6-Tier Waterfall completely shadow less specific tiers for that specific `ParticularKind`. They do not sum together. |
-| **BR-VOU-001** | Vouchers | **First Billing Month Guard** | No voucher may be generated for a student for any month preceding that student's `firstBillingMonth` or `admissionDate`. |
-| **BR-VOU-002** | Vouchers | **Duplicate Voucher Ban** | A student cannot have more than one regular monthly voucher for the same billing month. |
-| **BR-VOU-003** | Vouchers | **Period Lock Guard** | No voucher may be created, edited, or deleted for a month whose `month_closures.is_closed == TRUE`. |
-| **BR-COL-001** | Collections | **No Orphan Payments** | A payment transaction cannot be accepted without being linked to a valid, existing, open voucher (`Issued` or `Partial`). |
-| **BR-COL-002** | Collections | **Overpayment Floor** | Overpayments beyond the uncollected balance are either prohibited or held as unallocated credit according to institutional policy; amount paid cannot exceed balance. |
-| **BR-DEF-001** | Defaulters | **Critical Status Lockout** | A student with unpaid vouchers spanning 4 or more consecutive billing months must have their status updated to `AutoDeactivated` by the system. |
-| **BR-DEF-002** | Defaulters | **Carry-Forward Precedence** | When a voucher balance is carried forward into Month $T+1$, the source voucher status transitions to `Carried` and cannot accept direct payments. |
-| **BR-CLS-001** | Month-End | **Zero-Uncarried-Debt Invariant** | A billing month cannot be sealed if any voucher in that month remains in `Issued` or `Partial` status without being carried forward or voided. |
-| **BR-TRN-001** | Transport | **One-Way Halving Rule** | If a transport assignment `trip_type` is `OneWay`, the computed base fare is exactly $50\%$ of the bus stop base fare: $\text{tripFactor} = 0.5$. |
-| **BR-AUD-001** | Audit | **Immutability Enforcement** | Records in `audit_logs` are write-once. No database role, including superuser, may perform `UPDATE` or `DELETE` on this table. |
+| **BR-FEE-001** | Fee Math | **Rounding Multiple** | The net due of a voucher is rounded UP to the nearest multiple $M$, a whole number with $1 \le M \le 100{,}000$ ($M = 1$ when rounding is off). The multiple used is stored on the voucher. Transport has its own multiple. |
+| **BR-FEE-002** | Fee Math | **Non-Negative Net Due** | Net payable on a voucher cannot be negative: $\text{netDue} \ge 0$. If total deductions exceed charges, $\text{netDue} = 0$. |
+| **BR-FEE-003** | Waterfall | **Override Exclusivity** | More specific tiers in the 6-Tier Waterfall completely shadow less specific tiers for that `ParticularKind`. They do not sum together. |
+| **BR-VOU-001** | Vouchers | **First Billing Month Guard** | No voucher may be generated for a student for a month before that student's first billing month. |
+| **BR-VOU-002** | Vouchers | **One Voucher per Month** | A student cannot have more than one voucher for the same month other than `Reversed` ones (enforced by a unique index). |
+| **BR-VOU-003** | Vouchers | **Period Lock Guard** | No voucher may be created, edited, reissued or deleted for a locked month. |
+| **BR-VOU-004** | Vouchers | **Generation and Deletion Rules** | Generating a prior or skipped month and deleting a voucher that has newer vouchers follow the institution's voucher rules (VOU-006). |
+| **BR-COL-001** | Collections | **Payments Target the Newest Voucher** | A payment is accepted only against the student's newest voucher that is not `Reversed`, for an unlocked month, and only if that voucher is not `Carried`. The amount must be above zero. |
+| **BR-COL-002** | Collections | **Reversal Restores Balances** | Reversing a collection removes its payments and recalculates the affected vouchers and every later voucher in the chain. It is refused for a locked month. |
+| **BR-DEF-001** | Defaulters | **Carry-Forward Precedence** | When a balance is carried into the next month the source voucher becomes `Carried` and cannot accept direct payments; its balance moves to the next voucher's `PreviousBalance`. |
+| **BR-CLS-001** | Month Lock | **No Open Balances** | A month can be locked only when no voucher in it has an unpaid balance (each must be paid or carried forward). |
+| **BR-CLS-002** | Month Lock | **Admin Unlock, Newest First** | Only an `Admin` can unlock a month, a reason is required, and a month cannot be unlocked while later months are locked. |
+| **BR-TRN-001** | Transport | **One-Way Halving Rule** | If a transport assignment's trip type is `OneWay`, the fare is multiplied by 0.5. |
+| **BR-AUD-001** | Audit | **Append-Only Through the Application** | The application offers no way to edit an audit entry. The only removal is the retention purge of entries older than a chosen date, which never removes security, restore or cleanup entries. |
+| **BR-BST-001** | Bank Statements | **No Double Loading** | A statement file with identical bytes, or one in which every transaction is already known, is rejected at upload. A transaction fingerprint is unique per institution, so the same credit cannot be posted twice. |
+| **BR-BST-002** | Bank Statements | **Delete Reverses Everything** | Deleting a statement reverses all its posted collections and removes all its data in one transaction, and is refused if any affected month is locked. Reversing posted payments also needs `fees.delete`. |
+| **BR-BST-003** | Bank Statements | **Database-Confirmed Changes** | Assigning, ignoring, posting and deleting are confirmed by the server before the screen changes; the screen shows only data loaded from the database. |
+| **BR-TEN-001** | Tenancy | **Institution Isolation** | Every read and write is scoped to the signed-in institution. School accounts cannot reach the platform area and platform accounts cannot act as school operators. |
+| **BR-SEC-001** | Security | **Explicit Permissions** | A non-Admin operator may do only what their listed permission codes allow; there are no implied permissions. |
 
 ---
 
 ## 9. Non-Functional Requirements
 
-### 9.1 Performance & Throughput
-- **Batch Voucher Generation:** Must compute waterfall inheritance, apply transport charges, perform currency rounding, and persist vouchers for an institution of 5,000 students in under **30 seconds**.
-- **Search Response:** Student multi-attribute search queries must return results in under **100 milliseconds** over a dataset of 50,000 student records.
-- **Bulk CSV Ingestion:** Processing and validating a 1,000-row collection CSV file must complete in under **3 seconds**.
+### 9.1 Performance & Throughput (design targets)
+These are targets for sizing; they are not covered by automated tests.
+- **Batch Voucher Generation:** Generate vouchers for an institution of 5,000 students in under **30 seconds**.
+- **Search Response:** Student search queries return in under **100 milliseconds** over 50,000 student records.
+- **Bulk CSV Ingestion:** Validate a 1,000-row collection CSV in under **3 seconds**.
 
 ### 9.2 Financial Precision & Data Integrity
-- **Floating-Point Avoidance:** All financial computations must use fixed-precision decimal data types (e.g., `DECIMAL(12,2)` or integer minor currency units / cents) to eliminate IEEE 754 binary floating-point drift.
-- **ACID Transactions:** Every financial settlement, carry-forward cascade, and payment reversal must be wrapped in a database transaction with `READ COMMITTED` or `SERIALIZABLE` isolation.
+- **Numeric Types:** Money is stored in PostgreSQL `NUMERIC` columns, and net due, fines and transport fares are rounded up to whole multiples, so billed amounts are whole currency units.
+- **ACID Transactions:** Every financial settlement, carry-forward, payment reversal, bank statement posting and bank statement deletion runs in one database transaction with row locks (`SELECT ... FOR UPDATE`), and refuses to touch a locked month.
+- **Concurrency:** Master records carry a `version`; a stale write is rejected. Only one bank statement write runs at a time on a screen.
 
 ### 9.3 Security & Regulatory Compliance
-- **Role Isolation:** Application API endpoints must validate user role tokens and verify specific permissions against the Role-Permission Matrix prior to executing service logic.
-- **Data Protection:** Passwords must be hashed using strong cryptographic one-way functions (e.g., Argon2id or bcrypt). National identification numbers (student and parent national IDs) must be encrypted at rest.
+- **Authorization:** Every API route checks the session and the specific permission before running (`requireAuth(<permission>)`); platform routes are separately guarded and are checked by an automated guard script (`npm run check`).
+- **Passwords:** Salted PBKDF2-HMAC-SHA256 (100,000 iterations). Minimum lengths apply to platform admin passwords (12 to 128 characters).
+- **Sessions & CSRF:** HTTP-only, SameSite=Lax cookies; unsafe requests from a foreign origin are rejected; the secure-cookie flag is switched on when HTTPS is used.
+- **Rate limiting:** Login attempts are limited using counters kept in the database.
+- **Data at rest:** National identification numbers are stored as ordinary text; the system does not encrypt them. Disk-level encryption and database access control are deployment responsibilities.
+- **Session timeout:** Inactivity sign-out, default 10 minutes (1 to 180).
 
-### 9.4 High Availability & Disaster Recovery
-- **Single Source of Truth:** Relational database backups must be scheduled with automated point-in-time recovery (PITR) supporting recovery point objectives (RPO) $\le 1$ hour.
+### 9.4 Availability & Disaster Recovery
+- **Backups:** Schedule `pg_dump` backups of the database (`scripts/backup.sh` on Linux, `scripts/backup.bat` on Windows) and copy them off the server. Point-in-time recovery is not provided by the application.
+- **Per-institution backup and restore** from Settings (`system.backup`).
+- **Health:** `/api/health` and the platform dashboards report database reachability, latency and pool figures.
 
 ---
 
 ## 10. External Interfaces and Logical Integrations
 
-### 10.1 Bank Deposit Counterfoil Interchange (Logical)
-- The system generates 3-copy physical challans intended for over-the-counter deposit at commercial bank branches.
-- Counterfoils feature standard optical barcodes encoding:
-  $$\text{Barcode Payload} = \text{VoucherNo} \mathbin{\Vert} \text{RegNo} \mathbin{\Vert} \text{Month} \mathbin{\Vert} \text{NetDue}$$
+### 10.1 Bank Deposit Voucher
+- The system prints 3-copy vouchers for over-the-counter deposit at bank branches (VOU-004). The voucher carries the voucher number, the student's registration number and the amounts; it has no barcode, so reconciliation is by registration number and voucher number.
 
-### 10.2 Bulk Bank Scroll File Ingestion
-- Ingestion interface accepting Comma-Separated Values (`.csv`) matching the schema:
-  `[RegistrationNumber, AmountPaid, FineAmount, PaymentDate, PaymentMode, ReferenceNumber]`
+### 10.2 Bulk Collection CSV
+- A `.csv` file with columns detected automatically (registration number, paid amount, fine, payment date, payment mode, reference number), previewed and then posted in one transaction (COL-003).
+
+### 10.3 Bank Statement Files
+- **Formats:** PDF, CSV and XLSX, read by generic adapters (`generic-pdf`, `generic-csv`, `generic-xlsx`) that extract credit transactions. The adapter name and version are stored with each upload so a layout-specific adapter can be added later without changing stored data.
+- **Output:** Posted collections in the normal collection tables (COL-005).
+
+### 10.4 Other Imports and Exports
+- CSV import of students, fee template overrides, transport stops and transport assignments, each with a preview.
+- CSV and PDF export of defaulters, arrears, the audit trail, student lists and vouchers (single PDF or ZIP of PDFs).
+- Institution backup download and restore (SEC-005).
+
+### 10.5 Operations
+- `/api/health` for monitoring; `scripts/backup.sh` and `scripts/backup.bat` for database backups; `npm run platform:create-admin` to create the first platform owner.
 
 ---
 
@@ -753,60 +1240,59 @@ The system enforces 12 granular permission domains across low, medium, and high-
 ```
                      [ Start ]
                          |
-                         | (Batch or Individual Generation)
+                         | (Batch or Individual Generation; Monthly or Admission)
                          v
                     +----------+
                     |  Issued  |<-------------------------------+
                     +----------+                                |
                          |                                      |
          +---------------+---------------+                      |
-         | (Partial Payment)             | (Full Payment)       | (Payment Reversal)
-         v                               v                      |
+         | (Partial Payment)             | (Full Payment)       | (Payment Reversal
+         v                               v                      |  restores the balance)
    +-----------+                   +-----------+                |
-   |  Partial  |                   |   Paid    |----------------+
-   +-----------+                   +-----------+
-         |                               |
-         | (Full Settlement)             |
-         +-------------------------------+
+   |  Partial  |------------------>|   Paid    |----------------+
+   +-----------+  (Full Settlement)+-----------+
          |
-         | (Month-End Defaulter Carry-Forward)
+         | (Carry-Forward of an unpaid balance; Issued or Partial)
          v
    +-----------+
-   |  Carried  | (Debt transferred to next month; locked from direct payment)
-   +-----------+
+   |  Carried  | (Balance moved to the next voucher's PreviousBalance;
+   +-----------+  closed to direct payment; can be undone)
+
+ A voucher can also be deleted (per the deletion rule). `Reversed` is a reserved
+ status that is honoured but not set by any current screen.
+ A locked month freezes every state change for the vouchers in it.
 ```
 
-### 11.2 Student Defaulter Escalation State Diagram
+### 11.2 Month Lock State Diagram
 ```
-  [Unpaid Current Voucher]
-             |
-             v
-     [ Mild Defaulter ] (1 Month Past Due)
-             |
-             | (Intervening Month Passes Unpaid)
-             v
-   [ Moderate Defaulter ] (2 Months Overdue)
-             |
-             | (Third Month Passes Unpaid)
-             v
-    [ Severe Defaulter ] (3 Months Overdue)
-             |
-             | (Fourth Month Passes Unpaid)
-             v
-   [ Critical Defaulter ] (4+ Months Overdue)
-             |
-             v
-  [ AutoDeactivated ] ===> Student status locked; admission suspended
+  [ Open month ] --(no voucher has an unpaid balance; defaulters.manage)--> [ Locked ]
+        ^                                                                       |
+        |                                                                       |
+        +------(Admin only, reason required, newest locked month first)--------+
+```
+
+### 11.3 Bank Statement Transaction State Diagram
+```
+  [ Uploaded credit ] --(fingerprint already known)--> [ duplicate ]  (cannot be posted)
+          |
+          v
+     [ pending ] --(assign student)--> [ assigned ] --(Review & Apply)--> [ applied ]
+          |                                |                                  |
+          +----------(ignore, reason)------+--> [ ignored ]                   |
+                                                                              |
+  Deleting the whole statement reverses every applied row's collection -------+
+  and removes all rows, events, learned suggestions and the stored file.
 ```
 
 ---
 
 ## 12. Acceptance Criteria and Test Scenarios
 
-### Test Scenario 1: Sibling Concession & Household Consolidated Balance
-- **Given:** Two students, `STU-A` and `STU-B`, are linked under Family `FAM-100`. `STU-A` has an unpaid arrears voucher of $2,500$ and `STU-B` has an unpaid voucher of $3,000$.
-- **When:** An operator views the student profile for `STU-A`.
-- **Then:** The system must render `STU-A`'s individual balance as $2,500$ and display a prominent consolidated Household Arrears banner showing $5,500$ across both siblings.
+### Test Scenario 1: Family Linking
+- **Given:** Two students `STU-A` and `STU-B` are linked under Family `FAM-100`.
+- **When:** An operator opens the profile of `STU-A`.
+- **Then:** The profile shows the linked family `FAM-100` and its head name. Each student keeps their own vouchers and balances; no household total is calculated.
 
 ### Test Scenario 2: 6-Tier Waterfall Inheritance Conflict
 - **Given:**
@@ -815,50 +1301,59 @@ The system enforces 12 granular permission domains across low, medium, and high-
   - Student `REG-001` (in Class 5) has a Student-Recurring Tuition override of $4,000$.
   - Student `REG-001` has a Student Month-Specific override for September 2026 of $3,500$.
 - **When:** September 2026 vouchers are generated.
-- **Then:** The system must bill `REG-001` exactly $3,500$ for Tuition, proving Tier 1 takes strict precedence over Tiers 2, 4, and 6.
+- **Then:** The system bills `REG-001` exactly $3,500$ for Tuition, proving Tier 1 takes strict precedence over Tiers 2, 4, and 6.
 
-### Test Scenario 3: Financial Rounding Multiples Compliance
+### Test Scenario 3: Financial Rounding Multiples
 - **Given:** A student has Tuition = $4,120$, Flex1 = $105$, and Discount = $200$. Raw net due is $4,120 + 105 - 200 = 4,025$.
-- **When:** Vouchers are generated under different configured rounding multiples:
-  - Under Multiple $M = 1$: System records $\text{netDue} = 4,025$.
-  - Under Multiple $M = 10$: System records $\text{netDue} = 4,030$.
-  - Under Multiple $M = 20$: System records $\text{netDue} = 4,040$.
-  - Under Multiple $M = 50$: System records $\text{netDue} = 4,050$.
-- **Then:** Values must match these exact figures. Attempts to set multiple to $5$ or $100$ must be rejected by system validation.
+- **When:** Vouchers are generated under different rounding multiples:
+  - $M = 1$: $\text{netDue} = 4,025$.
+  - $M = 5$: $\text{netDue} = 4,025$.
+  - $M = 10$: $\text{netDue} = 4,030$.
+  - $M = 20$: $\text{netDue} = 4,040$.
+  - $M = 50$: $\text{netDue} = 4,050$.
+  - $M = 100$: $\text{netDue} = 4,100$.
+- **Then:** Values match these figures. A multiple of $0$, a negative or fractional number, or a number above $100,000$ is rejected by the settings validation.
 
-### Test Scenario 4: Pro-Rated Transport Fee Injection
-- **Given:** Bus Stop "Sector 4" base fare is $3,000$. Student is assigned `OneWay` transit with `days_charged = 15` and a transport discount of $100$.
+### Test Scenario 4: Pro-Rated Transport Fee
+- **Given:** Bus Stop "Sector 4" monthly fare is $3,000$. A student is assigned `OneWay` transit in a 30-day month with `daysCharged = 15` and a transport discount of $100$.
 - **When:** Generating the monthly voucher.
-- **Then:** 
-  $$\text{Base} = 3,000 \times 0.5 \times \left(\frac{15}{30}\right) = 750$$
-  $$\text{TransportFee} = \max(0, 750 - 100) = 650$$
-  The voucher's `Transport` line item must equal exactly $650$.
-
-### Test Scenario 5: Bulk CSV Collection with Invalid Student ID
-- **Given:** An operator uploads a collection CSV containing 3 rows:
-  - Row 1: Valid Student `REG-01`, Amount $5,000$.
-  - Row 2: Non-existent Student `REG-GHOST`, Amount $3,000$.
-  - Row 3: Valid Student `REG-03`, Amount $4,000$.
-- **When:** File is parsed in the bulk collection modal.
 - **Then:**
-  1. The preview table flags Row 2 with an amber warning: `No student found with Reg # "REG-GHOST"`.
-  2. The checkbox for Row 2 is disabled and forced unchecked.
-  3. Clicking "Commit Valid Rows" imports Rows 1 and 3 ($9,000$ total) and records zero mutations for Row 2.
+  $$\text{raw} = (3,000 - 100) \times \frac{15}{30} \times 0.5 = 725$$
+  With a transport rounding multiple of $1$ the `Transport` line item is $725$; with the default multiple of $10$ it is $730$. In a 31-day month the ratio is $15/31$.
 
-### Test Scenario 6: Month-End Closure Blocking
-- **Given:** Month `2026-08` contains 120 vouchers: 118 are `Paid`, 1 is `Carried`, and 1 is `Issued` ($1,500$ unpaid).
-- **When:** An accountant attempts to seal `2026-08` using the Month-End Closure Wizard.
-- **Then:** The system aborts the operation, prevents the lock, and displays:
-  `"Cannot close month: 1 voucher remains in Issued/Partial state. Settle or carry forward all balances prior to sealing."`
+### Test Scenario 5: Bulk CSV Collection with an Invalid Row
+- **Given:** A collection CSV with 3 rows: `REG-01` for $5,000$, `REG-GHOST` for $3,000$ and `REG-03` for $4,000$.
+- **When:** The file is loaded in the bulk collection screen.
+- **Then:**
+  1. The preview flags row 2 as invalid with `No student found with Reg # "REG-GHOST"`, and the invalid count shows 1.
+  2. The confirm button is disabled while any row is invalid.
+  3. After the operator removes row 2 and loads the file again, both rows are valid and "Confirm & Record 2 Selected Collection(s)" posts $9,000$ in one transaction.
+
+### Test Scenario 6: Month Lock Blocking
+- **Given:** Month `2026-08` has 120 vouchers: 118 `Paid`, 1 `Carried` and 1 `Issued` with $1,500$ unpaid.
+- **When:** An accountant tries to lock `2026-08`.
+- **Then:** The server refuses with `2026-08 cannot be locked: 1 voucher(s) still have an unpaid balance (<voucher no>). Collect payment or carry the balance forward first.` After the balance is collected or carried forward, the lock succeeds, and an attempt to record a payment in that month is refused until an Admin unlocks it with a reason.
+
+### Test Scenario 7: Bank Statement Duplicate Upload
+- **Given:** A statement file has been loaded for `2026-10`.
+- **When:** The same file (identical bytes) is uploaded again, or a different file in which every transaction was already loaded.
+- **Then:** The upload is rejected with a message; no new statement record is created. A file that contains some known and some new transactions is accepted, the known ones are marked `duplicate`, and only the new ones can be assigned.
+
+### Test Scenario 8: Delete a Posted Statement
+- **Given:** A statement has been posted, creating collections and payments for 12 students in an unlocked month.
+- **When:** An operator with `fees.collect` and `fees.delete` confirms deleting the statement after reading the preview.
+- **Then:** In one transaction the 12 payments are reversed, the vouchers return to their earlier balances and statuses, and the statement, its transactions, events, learned suggestions and stored file disappear. If any affected month is locked, or the operator lacks `fees.delete`, nothing changes.
 
 ---
 
 ## 13. Assumptions, Dependencies, and Constraints
 
-1. **Relational Database Backend:** The operational system requires an enterprise-grade relational database engine supporting foreign key constraints, unique indexing, and multi-statement ACID transactions.
-2. **Standard Currency Denominations:** The system assumes a single primary operating institutional currency per campus.
-3. **Hardware Printer Compatibility:** The 3-copy bank voucher format assumes standard A4 paper support (210mm x 297mm) rendered at 300 DPI in landscape mode.
-4. **Time Zone Standard:** All financial ledger events and audit trail timestamps are recorded in UTC and presented to operators in institutional local time.
+1. **PostgreSQL:** The system requires PostgreSQL (with the `pg_trgm` extension) reachable through `DATABASE_URL` or the `POSTGRES_*` settings. Tables are created and updated by the server on start.
+2. **Runtime and hosting:** Node.js; deployable with Docker Compose, on Linux with systemd and Nginx, or natively on Windows as a service (see `DEPLOYMENT.md`).
+3. **Currency:** One currency per institution, chosen in the campus profile. Money is shown without decimals.
+4. **Printing:** The 3-copy voucher is laid out for A4 landscape on a black-and-white printer.
+5. **Time:** Audit and ledger timestamps are stored with time zone; billing months are `YYYY-MM` strings.
+6. **Browsers:** A current desktop browser; bank statement PDFs are read on the server, and right-to-left bank instructions on vouchers are drawn by the browser.
 
 ---
 
@@ -878,12 +1373,29 @@ ParticularKind:
   - Fine
 ```
 
-### Appendix B: Configurable Currency Rounding Multiples
+### Appendix B: Rounding Settings
 ```
-PermittedRoundingMultiples: [1, 10, 20, 50]
-DefaultRoundingMultiple: 10
-RoundingMode: CEIL (Always round up to preserve fee coverage)
+RoundingMultiple:          whole number, 1 to 100000 (presets: 1, 10, 20, 50)
+RoundingEnabled:           true / false (false behaves as multiple 1)
+TransportRoundingMultiple: whole number, 1 or more (default 10)
+RoundingMode:              CEIL (always round up)
 ```
 
-### Appendix C: Standard Document Change Control & Handover
-This document constitutes the binding functional scope for the human software engineering team. Any modifications to calculations, state lifecycles, or data structures require formal engineering change orders (ECO) approved by both the Project Sponsor and Lead Systems Architect.
+### Appendix C: Enumerations
+```
+UserRole:                 Admin | Accountant | Viewer | Custom
+PlatformRole:             owner | support | observer
+StudentStatus:            Active | Inactive | AutoDeactivated | Withdrawn | Graduated
+VoucherStatus:            Issued | Partial | Paid | Carried | Reversed (reserved)
+VoucherType:              Monthly | Admission
+PaymentMode:              SchoolCashier | BankDeposit | OnlineTransfer
+TripType:                 RoundTrip | OneWay
+PriorMonthVoucherRule:    strict | recalculate
+SkippedMonthVoucherRule:  strict | warning | allow
+VoucherDeletionResolution: cascade | auto-heal | manual
+VoucherCopyType:          bank | institute | student
+BankStatementTxnStatus:   pending | assigned | applied | ignored | duplicate
+```
+
+### Appendix D: Document Maintenance
+This document describes the system as implemented. When behaviour changes, update the matching section and add a row to the revision history in 1.2.

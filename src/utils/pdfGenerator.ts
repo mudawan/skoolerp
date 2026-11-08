@@ -1,3 +1,4 @@
+import { qrRuns, qrModules } from './voucherQr';
 import {
   VOUCHER_RGB,
   VOUCHER_HEX,
@@ -31,6 +32,7 @@ export interface PdfExportContext {
   students: Student[];
   classes: SchoolClass[];
   templates?: FeeTemplate[];
+  /** Required wherever vouchers are rendered (reports do not use it). */
   roundingMultiple?: number;
   themeColor?: string;
   copyOrder?: VoucherCopyType[];
@@ -442,7 +444,11 @@ function renderVoucherToPdfPage(
     setLine(VOUCHER_LINE.rule);
     doc.rect(colX + 3, netDueY, colWidth - 6, 6.5, 'FD');
 
-    const effectiveRoundingMultiple = voucher.roundingMultiple ?? context.roundingMultiple ?? 10;
+    // Every voucher stores its own multiple; the school's setting is the only fallback (no invented default).
+    const effectiveRoundingMultiple = voucher.roundingMultiple ?? context.roundingMultiple;
+    if (effectiveRoundingMultiple === undefined) {
+      throw new Error(`Voucher ${voucher.voucherNo} has no rounding multiple and no school setting was supplied.`);
+    }
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(VOUCHER_FONT.body);
     setInk();
@@ -552,6 +558,23 @@ function renderVoucherToPdfPage(
       doc.text('Payment can be made at the institute accounts office', colX + colWidth / 2, bankY + 7.5, {
         align: 'center',
       });
+    }
+
+    // QR code of the voucher number (Scan & Collect reads it). Sits in the free space above the stamps and
+    // shrinks, or is left out, if a long bank note leaves less than 16 mm.
+    {
+      const qrBottom = topY + 179.5;
+      const qrSize = Math.min(24, qrBottom - (bankY + boxHeight + 3));
+      if (qrSize >= 16 && voucher.voucherNo) {
+        const modules = qrModules(voucher.voucherNo).length;
+        const cell = qrSize / modules;
+        const qrX = colX + (colWidth - qrSize) / 2;
+        const qrY = qrBottom - qrSize;
+        doc.setFillColor(0, 0, 0);
+        qrRuns(voucher.voucherNo).forEach((r) => {
+          doc.rect(qrX + r.col * cell, qrY + r.row * cell, r.len * cell, cell, 'F');
+        });
+      }
     }
 
     // Signatures
