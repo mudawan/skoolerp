@@ -21,17 +21,21 @@ import {
 } from './server/db';
 import { registerPlatformRoutes } from './server/platform';
 import { receivePayments } from './server/collections-core';
+import { resolveScannedVoucher } from './server/voucher-scan';
 import { registerBankStatementRoutes } from './server/bank-statements/routes';
+import { returnCreditsOfRemovedPayments } from './server/bank-statements/service';
 import { monitorRequests, monitorErrorHandler, registerClientReporting, startMonitoring } from './server/monitor';
 import { hashPassword, verifyPassword } from './src/utils/passwords';
 import { isPermissionAllowed, ALL_PERMISSION_CODES } from './src/utils/permissions';
 import { PAYMENT_MODES, DEFAULT_PAYMENT_MODE, isPaymentMode } from './src/utils/paymentMode';
 import { applyCarryForward, CURRENCY_OPTIONS } from './src/utils/feeMath';
 import { undoCarryForwardAtomic } from './server/undo-carry-forward';
+import { writeOffStudentAtomic, reverseWriteOffAtomic } from './server/write-off';
+import * as attendanceSvc from './server/attendance';
 import { sortForNumbering } from './server/voucher-numbering';
 import type { FeeVoucher } from './src/types';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const SESSION_COOKIE_NAME = 'school_session_token';
 const SUSPENDED_MESSAGE = "This school's access is suspended. Please contact support.";
 const SESSION_COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -94,6 +98,9 @@ async function startServer() {
   app.use(cookieParser());
 
   // Parse JSON payloads up to 50MB (to support bulk uploads, CSV imports, and document attachments)
+  // A restore carries a whole school's data (bank statement files included), so it gets a larger
+  // limit. This must come before the general parser, which would otherwise refuse it at 50 MB.
+  app.use('/api/backup/restore', express.json({ limit: '1gb' }));
   app.use(express.json({ limit: '50mb' }));
 
   /**
@@ -344,7 +351,7 @@ async function startServer() {
     entry: {
       actionType: string;
       actionTitle: string;
-      module: 'Collections' | 'Vouchers' | 'Defaulters' | 'Students' | 'Settings' | 'Security' | 'System';
+      module: 'Collections' | 'Vouchers' | 'Defaulters' | 'Students' | 'Attendance' | 'Settings' | 'Security' | 'System';
       description?: string;
       targetId?: string;
       targetLabel?: string;
@@ -512,6 +519,12 @@ async function startServer() {
    * hand-writing ~28 near-identical route handlers for these structurally
    * simple, institution-scoped collections.
    */
+  // A student always belongs to a family, so a family that still has students cannot be deleted.
+  function familyInUseMessage(blocked: Array<{ familyNo: string; headName: string; members: number }>): string {
+    const names = blocked.slice(0, 3).map((f) => `${f.familyNo} (${f.headName}, ${f.members} student${f.members === 1 ? '' : 's'})`).join('; ');
+    return `Cannot delete ${blocked.length === 1 ? 'this family' : `${blocked.length} families`}: ${names}${blocked.length > 3 ? '…' : ''}. Move the students to another family first.`;
+  }
+
   function registerSimpleEntityCrud(opts: {
     path: string;
     config: SimpleEntityConfig;
@@ -575,6 +588,10 @@ async function startServer() {
             const problem = await opts.validate(institutionId, u, exists, u.id);
             if (problem) return res.status(400).json({ success: false, error: problem });
           }
+        }
+        if (config.table === 'families' && deleteIds.length > 0) {
+          const blocked = await dbService.familiesWithMembers(institutionId, deleteIds);
+          if (blocked.length > 0) return res.status(409).json({ success: false, code: 'IN_USE', error: familyInUseMessage(blocked) });
         }
         if (config.table === 'families') {
           for (const u of upserts) {
@@ -683,6 +700,10 @@ async function startServer() {
         const before = AUDITED_SIMPLE_ENTITY_TABLES.has(config.table)
           ? await dbService.getSimpleEntityById(config, institutionId, req.params.id)
           : null;
+        if (config.table === 'families') {
+          const blocked = await dbService.familiesWithMembers(institutionId, [req.params.id]);
+          if (blocked.length > 0) return res.status(409).json({ success: false, code: 'IN_USE', error: familyInUseMessage(blocked) });
+        }
         const deleted = await dbService.deleteSimpleEntity(config, institutionId, req.params.id, readExpectedVersion(req));
         if (!deleted) return res.status(404).json({ success: false, error: 'Not found.' });
         dbService.incrementRevision(institutionId);
@@ -732,7 +753,14 @@ async function startServer() {
   let sseClients: SseClient[] = [];
   const MAX_SSE_CLIENTS = 500;
 
+  // Highest revision already announced per school, so a change is announced once.
+  const lastAnnouncedRevision = new Map<string, number>();
+
   function broadcastEvent(event: any, targetInstitutionId?: string) {
+    const announcedFor = targetInstitutionId || event?.institutionId;
+    if (announcedFor && typeof event?.revision === 'number') {
+      lastAnnouncedRevision.set(announcedFor, Math.max(lastAnnouncedRevision.get(announcedFor) || 0, event.revision));
+    }
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     sseClients.forEach((client) => {
       if (!targetInstitutionId || client.institutionId === targetInstitutionId) {
@@ -744,6 +772,37 @@ async function startServer() {
       }
     });
   }
+
+  // Every successful write that moves a school's revision is announced to that school's other open
+  // tabs (on any computer), so setup changes (fee templates, classes, families, transport, bank
+  // accounts, students, settings) show up without a refresh. Routes that already announce their
+  // own change are not announced twice.
+  app.use((req: AuthenticatedRequest, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    res.on('finish', () => {
+      try {
+        if (res.statusCode >= 400) return;
+        const institutionId = req.institutionId as string | undefined;
+        if (!institutionId) return;
+        const info = dbService.getRevisionInfo(institutionId);
+        const seen = lastAnnouncedRevision.get(institutionId) || 0;
+        if (info.revision <= seen) return;
+        broadcastEvent(
+          {
+            type: 'db_mutation',
+            institutionId,
+            revision: info.revision,
+            originClientId: (req.headers['x-client-id'] as string) || (req.body && req.body._clientId) || '',
+            lastModified: info.lastModified,
+          },
+          institutionId
+        );
+      } catch {
+        // Announcing is best-effort; the 20-second check still catches it.
+      }
+    });
+    next();
+  });
 
   // --- Multi-Tenant Authentication & Onboarding APIs ---
 
@@ -1735,6 +1794,12 @@ async function startServer() {
     managePermission: 'settings.manage',
     orderBy: 'sort_order ASC',
     validate: async (institutionId, body, isUpdate) => {
+      if (body.studentId && body.kind && !['Flex1', 'Flex2', 'Flex3', 'Flex4', 'Fine'].includes(String(body.kind))) {
+        return 'A student fee template can only hold the four flex fees and Fine. Refresh the page and try again.';
+      }
+      if (body.kind === 'Discount' && (body.studentId || body.classId || Number(body.defaultAmount) > 0)) {
+        return 'The discount comes from the student profile, not from a fee template. Refresh the page and try again.';
+      }
       if ((!isUpdate || 'label' in body) && !String(body.label ?? '').trim()) return 'Fee particular label is required.';
       const missing = await dbService.missingRefs(institutionId, {
         classId: body.classId || undefined,
@@ -1913,6 +1978,36 @@ async function startServer() {
           if (missing.includes('family')) return res.status(400).json({ success: false, error: 'A selected family does not exist.' });
         }
         const familyUpserts: any[] = Array.isArray(body.familyUpserts) ? body.familyUpserts.map((f: any) => ({ ...f })) : [];
+        // A student always belongs to a family. Any save that would leave one without a
+        // family (an import, an older client) is placed by father National ID: the matching
+        // family if there is one, otherwise a new family created in the same transaction.
+        const normCnic = (v: any) => String(v ?? '').replace(/[^0-9a-zA-Z]/g, '').toLowerCase();
+        for (const u of upserts) {
+          const existing = u.id ? await dbService.getStudentById(institutionId, String(u.id)) : null;
+          const resultingFamily = Object.prototype.hasOwnProperty.call(u, 'familyId') ? u.familyId : existing?.familyId;
+          if (resultingFamily) continue;
+          const cnic = String(u.fatherNationalId ?? existing?.fatherNationalId ?? '').trim();
+          const label = String(u.name ?? existing?.name ?? 'student').trim();
+          if (!normCnic(cnic)) {
+            return res.status(400).json({ success: false, error: `Father National ID is required to place ${label} in a family.` });
+          }
+          const inBatch = familyUpserts.find((f) => normCnic(f.fatherNationalId) === normCnic(cnic));
+          const inDb = inBatch ? null : await dbService.findFamilyByNationalId(institutionId, cnic);
+          if (inBatch || inDb) {
+            u.familyId = inBatch ? inBatch.id : inDb!.id;
+          } else {
+            const id = `fam_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
+            familyUpserts.push({
+              id,
+              familyNo: 'FAM-PENDING',
+              headName: String(u.fatherName ?? existing?.fatherName ?? '').trim() || label,
+              contactPhone: String(u.fatherPhone ?? existing?.fatherPhone ?? '').trim(),
+              fatherNationalId: cnic,
+              address: '',
+            });
+            u.familyId = id;
+          }
+        }
         for (const f of familyUpserts) {
           if (!f || typeof f !== 'object' || !String(f.headName ?? '').trim()) {
             return res.status(400).json({ success: false, error: 'Family head name is required.' });
@@ -2600,6 +2695,18 @@ async function startServer() {
     }
   });
 
+  // Scan & Collect: the one authoritative answer to "may this scanned voucher number take a payment?".
+  app.get('/api/vouchers/scan', requireAuth('fees.collect'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const pool = (dbService as any).pgPool as { query: (t: string, p?: any[]) => Promise<any> };
+      const result = await resolveScannedVoucher(pool, req.institutionId as string, req.query.code);
+      res.json({ success: true, result });
+    } catch (err: any) {
+      console.error('[API] Error resolving scanned voucher:', err);
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'The scan could not be checked.' });
+    }
+  });
+
   // 3. Granular Fee Collection Receipt (Transactional Multi-Payment or Single Payment)
   app.post('/api/collections/receive', requireAuth('fees.collect'), async (req: AuthenticatedRequest, res) => {
     try {
@@ -2983,6 +3090,313 @@ async function startServer() {
     }
   });
 
+  // ---- Write-off of a student's running outstanding (record-based; reversible) ----
+  app.get('/api/write-offs', requireAuth(), async (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(await dbService.listWriteOffs(req.institutionId as string));
+    } catch (err: any) {
+      console.error('[API] Error listing write-offs:', err);
+      res.status(500).json({ error: err?.message || 'Failed to load write-offs' });
+    }
+  });
+
+  app.post('/api/students/:id/write-off', requireAuth('fees.writeoff'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const clientId = (req.headers['x-client-id'] as string) || req.body?._clientId || '';
+      const institutionId = req.institutionId as string;
+      const { expectedAmount, reason, month, date } = req.body || {};
+      if (typeof expectedAmount !== 'number' || !isFinite(expectedAmount)) {
+        return res.status(400).json({ success: false, error: 'expectedAmount is required.' });
+      }
+      let out;
+      try {
+        out = await writeOffStudentAtomic(dbService, institutionId, {
+          studentId: req.params.id,
+          expectedAmount,
+          reason: String(reason || ''),
+          month: String(month || ''),
+          date: String(date || ''),
+          operatorId: req.user?.id,
+          operatorName: req.user?.full_name || req.user?.username,
+        });
+      } catch (txErr: any) {
+        return res.status(txErr?.httpStatus || 500).json({ success: false, error: txErr?.message || 'Write-off failed' });
+      }
+      dbService.incrementRevision(institutionId);
+      const revInfo = dbService.getRevisionInfo(institutionId);
+      const st = await dbService.getStudentById(institutionId, out.writeOff.studentId).catch(() => null);
+      await recordAudit(req, {
+        actionType: 'write_off',
+        actionTitle: 'Outstanding Written Off',
+        module: 'Defaulters',
+        description: `Wrote off ${out.writeOff.amount} outstanding for ${st?.name || out.writeOff.studentId} (${out.writeOff.writeOffNo}). Reason: ${out.writeOff.reason}`,
+        targetId: out.writeOff.writeOffNo,
+        targetLabel: st ? `${st.name} (${st.regNo})` : out.writeOff.studentId,
+        month: out.writeOff.month,
+        newValue: String(out.writeOff.amount),
+        metadata: { writeOffId: out.writeOff.id, reason: out.writeOff.reason, voucherNos: out.writeOff.sources.map((s) => s.voucherNo) },
+      });
+      broadcastEvent(
+        { type: 'vouchers_bulk_carried', institutionId, count: out.vouchers.length, revision: revInfo.revision, originClientId: clientId, lastModified: revInfo.lastModified },
+        institutionId
+      );
+      res.json({ success: true, writeOff: out.writeOff, updatedVouchers: out.vouchers, revision: revInfo.revision });
+    } catch (err: any) {
+      console.error('[API] Error in write-off:', err);
+      res.status(500).json({ success: false, error: err?.message || 'Write-off failed' });
+    }
+  });
+
+  app.post('/api/write-offs/:id/reverse', requireAuth('fees.writeoff'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const clientId = (req.headers['x-client-id'] as string) || req.body?._clientId || '';
+      const institutionId = req.institutionId as string;
+      let out;
+      try {
+        out = await reverseWriteOffAtomic(dbService, institutionId, {
+          writeOffId: req.params.id,
+          reason: String(req.body?.reason || ''),
+          operatorId: req.user?.id,
+          operatorName: req.user?.full_name || req.user?.username,
+        });
+      } catch (txErr: any) {
+        return res.status(txErr?.httpStatus || 500).json({ success: false, error: txErr?.message || 'Reversal failed' });
+      }
+      dbService.incrementRevision(institutionId);
+      const revInfo = dbService.getRevisionInfo(institutionId);
+      const st = await dbService.getStudentById(institutionId, out.writeOff.studentId).catch(() => null);
+      await recordAudit(req, {
+        actionType: 'write_off_reversal',
+        actionTitle: 'Write-off Reversed',
+        module: 'Defaulters',
+        description: `Reversed write-off ${out.writeOff.writeOffNo} (${out.writeOff.amount}) for ${st?.name || out.writeOff.studentId}. Reason: ${out.writeOff.reversalReason}`,
+        targetId: out.writeOff.writeOffNo,
+        targetLabel: st ? `${st.name} (${st.regNo})` : out.writeOff.studentId,
+        month: out.writeOff.month,
+        newValue: 'Reversed',
+        metadata: { writeOffId: out.writeOff.id, reason: out.writeOff.reversalReason },
+      });
+      broadcastEvent(
+        { type: 'vouchers_bulk_carried', institutionId, count: out.vouchers.length, revision: revInfo.revision, originClientId: clientId, lastModified: revInfo.lastModified },
+        institutionId
+      );
+      res.json({ success: true, writeOff: out.writeOff, updatedVouchers: out.vouchers, revision: revInfo.revision });
+    } catch (err: any) {
+      console.error('[API] Error reversing write-off:', err);
+      res.status(500).json({ success: false, error: err?.message || 'Reversal failed' });
+    }
+  });
+
+  // ---- Daily student attendance ----
+  const attHandler = (fn: (req: AuthenticatedRequest) => Promise<any>, label: string) => async (req: AuthenticatedRequest, res: any) => {
+    try {
+      res.json(await fn(req));
+    } catch (err: any) {
+      if (!err?.httpStatus) console.error(`[API] Attendance ${label}:`, err);
+      res.status(err?.httpStatus || 500).json({ error: err?.message || `Attendance ${label} failed` });
+    }
+  };
+  const attOp = (req: AuthenticatedRequest) => ({
+    id: req.user?.id,
+    name: req.user?.full_name || req.user?.username,
+    canEditPast: isPermissionAllowed(req.user as any, 'attendance.edit'),
+    canManage: isPermissionAllowed(req.user as any, 'attendance.manage'),
+  });
+  const attViewMark = ['attendance.view', 'attendance.mark', 'attendance.report', 'attendance.manage'];
+
+  app.get('/api/attendance/classes', requireAuth(attViewMark), attHandler((req) => attendanceSvc.listAttendanceClasses(dbService as any, req.institutionId as string), 'classes'));
+
+  app.get('/api/attendance/sheet', requireAuth(attViewMark), attHandler(
+    (req) => attendanceSvc.getAttendanceSheet(dbService as any, req.institutionId as string, String(req.query.classId || ''), String(req.query.date || '')), 'sheet'));
+
+  app.post('/api/attendance/sheet', requireAuth('attendance.mark'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const institutionId = req.institutionId as string;
+      const { classId, date, marks } = req.body || {};
+      const out = await attendanceSvc.saveAttendanceSheet(dbService as any, institutionId, { classId: String(classId || ''), date: String(date || ''), marks }, attOp(req));
+      const cls = await dbService.attendanceQuery('SELECT name FROM classes WHERE institution_id = $1 AND id = $2', [institutionId, classId]).catch(() => []);
+      await recordAudit(req, {
+        actionType: 'attendance_saved',
+        actionTitle: 'Attendance Saved',
+        module: 'Attendance',
+        description: `Attendance for ${cls[0]?.name || classId} on ${date}: ${out.counts.Present} present, ${out.counts.Absent} absent, ${out.counts.Late} late, ${out.counts.Leave} leave${out.updated ? ` (${out.updated} changed)` : ''}.`,
+        targetId: `${classId}:${date}`,
+        targetLabel: `${cls[0]?.name || classId} - ${date}`,
+        month: String(date).slice(0, 7),
+        newValue: `${out.counts.Absent} absent`,
+        metadata: { classId, date, counts: out.counts, updated: out.updated },
+      });
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      if (!err?.httpStatus) console.error('[API] Attendance save:', err);
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Attendance save failed' });
+    }
+  });
+
+  app.delete('/api/attendance/sheet', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const classId = String(req.query.classId || '');
+      const date = String(req.query.date || '');
+      const out = await attendanceSvc.clearAttendanceDay(dbService as any, req.institutionId as string, classId, date);
+      await recordAudit(req, {
+        actionType: 'attendance_cleared',
+        actionTitle: 'Attendance Cleared',
+        module: 'Attendance',
+        description: `Cleared attendance of class ${classId} for ${date} (${out.removed} marks removed).`,
+        targetId: `${classId}:${date}`,
+        targetLabel: date,
+        month: date.slice(0, 7),
+        metadata: { classId, date, removed: out.removed },
+      });
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Clear failed' });
+    }
+  });
+
+  app.get('/api/attendance/day', requireAuth(['attendance.view', 'attendance.mark', 'attendance.report', 'attendance.manage']), attHandler(
+    (req) => attendanceSvc.getDaySummary(dbService as any, req.institutionId as string, String(req.query.date || '')), 'day summary'));
+
+  app.get('/api/attendance/register', requireAuth(['attendance.report', 'attendance.manage']), attHandler(
+    (req) => attendanceSvc.getRegister(dbService as any, req.institutionId as string, String(req.query.classId || ''), {
+      month: req.query.month ? String(req.query.month) : undefined,
+      from: req.query.from ? String(req.query.from) : undefined,
+      to: req.query.to ? String(req.query.to) : undefined,
+    }), 'register'));
+
+  app.get('/api/attendance/summary', requireAuth(['attendance.report', 'attendance.manage', 'students.view']), attHandler(
+    (req) => attendanceSvc.getRangeSummary(dbService as any, req.institutionId as string, {
+      from: String(req.query.from || ''), to: String(req.query.to || ''),
+      classId: req.query.classId ? String(req.query.classId) : undefined,
+      studentId: req.query.studentId ? String(req.query.studentId) : undefined,
+      withStreaks: req.query.streaks === '1',
+    }), 'summary'));
+
+  app.get('/api/attendance/trend', requireAuth(['attendance.report', 'attendance.manage']), attHandler(
+    (req) => attendanceSvc.getTrend(dbService as any, req.institutionId as string, {
+      from: String(req.query.from || ''), to: String(req.query.to || ''),
+      classId: req.query.classId ? String(req.query.classId) : undefined,
+      by: req.query.by ? String(req.query.by) : undefined,
+    }), 'trend'));
+
+  app.get('/api/attendance/students', requireAuth(['attendance.report', 'attendance.manage']), attHandler(
+    (req) => attendanceSvc.searchAttendanceStudents(dbService as any, req.institutionId as string, String(req.query.q || '')), 'student search'));
+
+  app.get('/api/attendance/statement', requireAuth(['attendance.report', 'attendance.manage']), attHandler(
+    (req) => attendanceSvc.getStudentStatement(dbService as any, req.institutionId as string, String(req.query.studentId || ''), String(req.query.from || ''), String(req.query.to || '')), 'statement'));
+
+  app.get('/api/attendance/holidays', requireAuth(attViewMark), attHandler(
+    (req) => attendanceSvc.listHolidays(dbService as any, req.institutionId as string, req.query.from ? String(req.query.from) : undefined, req.query.to ? String(req.query.to) : undefined), 'holidays'));
+
+  app.get('/api/attendance/calendar', requireAuth(attViewMark), attHandler(
+    (req) => attendanceSvc.getCalendar(dbService as any, req.institutionId as string, String(req.query.from || ''), String(req.query.to || '')), 'calendar'));
+
+  app.get('/api/attendance/missed', requireAuth(attViewMark), attHandler(
+    (req) => attendanceSvc.getMissedDays(dbService as any, req.institutionId as string, String(req.query.from || ''), String(req.query.to || '')), 'missed days'));
+
+  const calAudit = (req: AuthenticatedRequest, title: string, description: string, target: string, month: string, value?: string) =>
+    recordAudit(req, { actionType: 'holiday_changed', actionTitle: title, module: 'Attendance', description, targetId: target, targetLabel: target, month, newValue: value });
+
+  app.put('/api/attendance/settings', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const institutionId = req.institutionId as string;
+      const name = attOp(req).name;
+      const body = req.body || {};
+      if (body.offDays === undefined && body.startDate === undefined) {
+        return res.status(400).json({ success: false, error: 'Nothing to save.' });
+      }
+      const out: { offDays?: number[]; startDate?: string | null } = {};
+      if (body.offDays !== undefined) {
+        out.offDays = (await attendanceSvc.setOffDays(dbService as any, institutionId, body.offDays, name)).offDays;
+        await calAudit(req, 'Weekly Off Days Changed', `Weekly off days set to: ${out.offDays.join(', ') || 'none'} (0 = Sunday).`, 'weekly-off', new Date().toISOString().slice(0, 7), out.offDays.join(','));
+      }
+      if (body.startDate !== undefined) {
+        out.startDate = (await attendanceSvc.setStartDate(dbService as any, institutionId, body.startDate, name)).startDate;
+        await calAudit(req, 'Attendance Start Date Changed', out.startDate ? `Attendance in the app now starts on ${out.startDate}.` : 'Attendance start date cleared (no limit).', 'attendance-start', (out.startDate || new Date().toISOString()).slice(0, 7), out.startDate || '');
+      }
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Could not save attendance settings' });
+    }
+  });
+
+  // Attendance month lock: independent of the fee-books lock (/api/months/lock).
+  app.get('/api/attendance/locks', requireAuth(attViewMark), attHandler(
+    (req) => attendanceSvc.listAttendanceLocks(dbService as any, req.institutionId as string), 'locks'));
+
+  app.post('/api/attendance/locks', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const month = String(req.body?.month || '');
+      const out = await attendanceSvc.lockAttendanceMonth(dbService as any, req.institutionId as string, month, attOp(req).name);
+      await calAudit(req, 'Attendance Month Locked', `Attendance of ${month} was closed.`, month, month, 'locked');
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Could not lock the month' });
+    }
+  });
+
+  app.delete('/api/attendance/locks/:month', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const out = await attendanceSvc.unlockAttendanceMonth(dbService as any, req.institutionId as string, req.params.month);
+      if (out.removed) await calAudit(req, 'Attendance Month Unlocked', `Attendance of ${req.params.month} was reopened.`, req.params.month, req.params.month, 'unlocked');
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Could not unlock the month' });
+    }
+  });
+
+  app.post('/api/attendance/holidays', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const { date, from, to, name, type } = req.body || {};
+      const out = await attendanceSvc.addHoliday(dbService as any, req.institutionId as string, { from: String(from || date || ''), to: to ? String(to) : undefined, name: String(name || ''), type: type ? String(type) : undefined }, attOp(req).name);
+      await calAudit(req, 'Holiday Added', `Marked ${out.from}${out.to !== out.from ? ` to ${out.to}` : ''} as holiday: ${out.name} (${out.type}, ${out.count} day${out.count === 1 ? '' : 's'}).`, out.from, out.from.slice(0, 7), out.name);
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Holiday save failed' });
+    }
+  });
+
+  app.delete('/api/attendance/holidays', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const from = String(req.query.from || '');
+      const out = await attendanceSvc.removeHoliday(dbService as any, req.institutionId as string, from, req.query.to ? String(req.query.to) : undefined);
+      await calAudit(req, 'Holiday Removed', `Removed holiday ${from}${req.query.to ? ` to ${req.query.to}` : ''} (${out.removed} day${out.removed === 1 ? '' : 's'}).`, from, from.slice(0, 7), 'Removed');
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Holiday removal failed' });
+    }
+  });
+
+  app.delete('/api/attendance/holidays/:date', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const out = await attendanceSvc.removeHoliday(dbService as any, req.institutionId as string, req.params.date);
+      await calAudit(req, 'Holiday Removed', `Removed holiday on ${req.params.date}.`, req.params.date, req.params.date.slice(0, 7), 'Removed');
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Holiday removal failed' });
+    }
+  });
+
+  app.post('/api/attendance/working-days', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const out = await attendanceSvc.addWorkingDay(dbService as any, req.institutionId as string, String(req.body?.date || ''), String(req.body?.name || ''), attOp(req).name);
+      await calAudit(req, 'Working Day Added', `Opened ${out.date} as a working day: ${out.name}.`, out.date, out.date.slice(0, 7), out.name);
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Working day save failed' });
+    }
+  });
+
+  app.delete('/api/attendance/working-days/:date', requireAuth('attendance.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const out = await attendanceSvc.removeWorkingDay(dbService as any, req.institutionId as string, req.params.date);
+      await calAudit(req, 'Working Day Removed', `Removed special working day ${req.params.date}.`, req.params.date, req.params.date.slice(0, 7), 'Removed');
+      res.json({ success: true, ...out });
+    } catch (err: any) {
+      res.status(err?.httpStatus || 500).json({ success: false, error: err?.message || 'Working day removal failed' });
+    }
+  });
+
   /**
    * Targeted persistence endpoint for voucher/transaction/collection changes
    * where the CLIENT owns the business logic (e.g. voucher deletion cascade
@@ -3080,6 +3494,7 @@ async function startServer() {
       let deletedVoucherLabels: string[] = [];
       let editedVoucherLabels: string[] = [];
       const assignedVoucherNumbers: { id: string; voucherNo: string }[] = [];
+      let bankCreditsReturned = 0;
 
       await dbService.runVoucherTransaction(institutionId, { voucherIds }, async (_locked, helpers) => {
         // amountPaid must never increase for an existing voucher through this
@@ -3172,6 +3587,18 @@ async function startServer() {
             newCollections: remintedCollections,
             collectionUpdates: collectionUpdatesMap,
             deleteCollectionIds,
+            // Same DB transaction: a bank credit applied through a removed payment goes back to
+            // Unallocated (student link cleared) so it can be allocated afresh.
+            afterWrites: async (client: any) => {
+              if (deleteCollectionIds.length || deleteTransactionIds.length || deleteVoucherIds.length) {
+                bankCreditsReturned = await returnCreditsOfRemovedPayments(
+                  client,
+                  institutionId,
+                  { id: req.user?.id || 'system', name: req.user?.full_name || req.user?.username || 'System', username: req.user?.username },
+                  { collectionIds: deleteCollectionIds, transactionIds: deleteTransactionIds, voucherIds: deleteVoucherIds }
+                );
+              }
+            },
           },
           result: null,
         };
@@ -3195,9 +3622,9 @@ async function startServer() {
           actionType: 'collection_reversal',
           actionTitle: 'Fee Collection Reversed',
           module: 'Collections',
-          description: `Reversed ${deleteCollectionIds.length} collection(s), affecting ${deleteTransactionIds.length} transaction(s) and ${voucherUpserts.length} voucher(s).`,
+          description: `Reversed ${deleteCollectionIds.length} collection(s), affecting ${deleteTransactionIds.length} transaction(s) and ${voucherUpserts.length} voucher(s).${bankCreditsReturned ? ` ${bankCreditsReturned} bank credit(s) returned to Unallocated.` : ''}`,
           targetLabel: `${deleteCollectionIds.length} collection(s)`,
-          metadata: { collectionIds: deleteCollectionIds, transactionIds: deleteTransactionIds },
+          metadata: { collectionIds: deleteCollectionIds, transactionIds: deleteTransactionIds, bankCreditsReturned },
         });
       } else if (isVoucherEdit && !isNewPayment) {
         await recordAudit(req, {
@@ -3221,7 +3648,7 @@ async function startServer() {
         institutionId
       );
 
-      res.json({ success: true, revision: revInfo.revision, vouchers: assignedVoucherNumbers });
+      res.json({ success: true, revision: revInfo.revision, vouchers: assignedVoucherNumbers, bankCreditsReturned });
     } catch (err: any) {
       console.error('[API] Failed to apply voucher batch update:', err);
       if (err?.code === '23503') {
@@ -3245,7 +3672,7 @@ async function startServer() {
         actionType: 'settings_change',
         actionTitle: 'Database Backup Exported',
         module: 'System',
-        description: 'Full database backup downloaded.',
+        description: 'Full database backup downloaded (every table of the institution, users included).',
       });
       res.setHeader('Content-Type', 'application/json');
       res.setHeader(
@@ -3281,7 +3708,12 @@ async function startServer() {
           module: 'Security',
           description: 'Institution data was fully wiped and restored from an uploaded backup file.',
           metadata: {
-            backupCollections: Object.keys(backupData).filter((k) => Array.isArray((backupData as any)[k])),
+            backupCollections: backupData.tables && typeof backupData.tables === 'object'
+              ? Object.keys(backupData.tables)
+              : Object.keys(backupData).filter((k) => Array.isArray((backupData as any)[k])),
+            restoredRows: (result as any).restored
+              ? Object.values((result as any).restored as Record<string, number>).reduce((a: number, b: number) => a + b, 0)
+              : undefined,
           },
         });
       }

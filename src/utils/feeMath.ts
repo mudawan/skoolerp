@@ -633,6 +633,7 @@ export function calculateStudentVoucherPreview(
   roundingMultiple: number,
   transportRoundingMultiple: number
 ): VoucherPreviewCalculation {
+  templates = sanitizeTemplates(templates); // stale student Tuition/Discount rows in an old database are ignored
   const existingVoucher = existingVouchers.find(
     (v) => v.studentId === student.id && v.month === month && v.status !== 'Reversed'
   );
@@ -800,7 +801,8 @@ export function calculateStudentVoucherPreview(
   let prevBalance = 0;
   let carriedFine = 0;
 
-  if (priorVoucher) {
+  if (priorVoucher && !priorVoucher.writeOffId) {
+    // (A written-off voucher brings nothing forward: its balance was cleared by the write-off.)
     if (priorVoucher.status === 'Carried') {
       // Unpaid balance carried forward (or credit carried forward)
       prevBalance = priorVoucher.netDue - priorVoucher.amountPaid;
@@ -870,27 +872,11 @@ export function calculateStudentVoucherPreview(
     amount: prevBalance,
   });
 
-  // 9. Monthly Discount (Student Override [Month > All] > Class Override [Month > All] > Student Profile Discount > Global [Month > All])
-  const discountStudentOverride =
-    templates.find((t) => t.studentId === student.id && t.kind === 'Discount' && isMonthMatch(t.month)) ||
-    templates.find((t) => t.studentId === student.id && t.kind === 'Discount' && isAllMatch(t.month));
-
-  const discountClassOverride =
-    templates.find((t) => !t.studentId && t.classId === student.classId && t.kind === 'Discount' && isMonthMatch(t.month)) ||
-    templates.find((t) => !t.studentId && t.classId === student.classId && t.kind === 'Discount' && isAllMatch(t.month));
-
+  // 9. Monthly Discount: always the student's profile discount, worked out at generation time and then saved
+  // in the voucher's own lines (like Transport). Templates never carry a discount amount, so a Discount row
+  // found in an old database is ignored. Only its label ("Discount in Fee") comes from the template.
   const discountInfo = getTemplateInfo('Discount', 'Discount in Fee');
-
-  let rawDiscount = 0;
-  if (discountStudentOverride && discountStudentOverride.defaultAmount > 0) {
-    rawDiscount = discountStudentOverride.defaultAmount;
-  } else if (discountClassOverride && discountClassOverride.defaultAmount > 0) {
-    rawDiscount = discountClassOverride.defaultAmount;
-  } else if (student.monthlyDiscount && student.monthlyDiscount > 0) {
-    rawDiscount = student.monthlyDiscount;
-  } else {
-    rawDiscount = discountInfo.amount || 0;
-  }
+  const rawDiscount = Math.max(0, Number(student.monthlyDiscount) || 0);
   particulars.push({
     kind: 'Discount',
     label: discountInfo.label || 'Discount in Fee',
@@ -942,7 +928,16 @@ export function calculateStudentVoucherPreview(
     skippedBlockReason,
     priorVoucherId: priorVoucher?.id,
     priorVoucherShouldCarry:
-      !!priorVoucher && (priorVoucher.status === 'Issued' || priorVoucher.status === 'Partial'),
+      !!priorVoucher &&
+      !priorVoucher.writeOffId &&
+      (priorVoucher.status === 'Issued' ||
+        priorVoucher.status === 'Partial' ||
+        // Already Carried to a month that has no voucher (a skipped month): this voucher now absorbs the
+        // balance, so the voucher is re-pointed at this month instead of staying open as a second copy.
+        (priorVoucher.status === 'Carried' &&
+          priorVoucher.netDue - priorVoucher.amountPaid > 0 &&
+          !!priorVoucher.carryForwardMonth &&
+          priorVoucher.carryForwardMonth < month)),
   };
 }
 
@@ -1159,7 +1154,9 @@ export function recalculateVoucherChain(
 
       if (idx > 0) {
         const prevVoucher = studentVouchers[idx - 1];
-        if (prevVoucher.status === 'Carried' || prevVoucher.status === 'Issued' || prevVoucher.status === 'Partial') {
+        if (prevVoucher.writeOffId) {
+          // Written off: nothing carries into this voucher.
+        } else if (prevVoucher.status === 'Carried' || prevVoucher.status === 'Issued' || prevVoucher.status === 'Partial') {
           newPrevBalance = prevVoucher.netDue - prevVoucher.amountPaid;
           if (prevVoucher.status === 'Carried' && prevVoucher.carriedLateFine && prevVoucher.carriedLateFine > 0) {
             carriedFine = roundUpToMultiple(prevVoucher.carriedLateFine, mult);
@@ -1246,7 +1243,13 @@ export function recalculateVoucherChain(
       // receivable (reports treat "not Carried and balance > 0" as open).
       if (idx > 0) {
         const prevV = studentVouchers[idx - 1];
-        if ((prevV.status === 'Issued' || prevV.status === 'Partial') && prevV.netDue - prevV.amountPaid > 0) {
+        const danglingCarried =
+          prevV.status === 'Carried' &&
+          !prevV.writeOffId &&
+          !!prevV.carryForwardMonth &&
+          prevV.carryForwardMonth < v.month &&
+          prevV.netDue - prevV.amountPaid > 0;
+        if (((prevV.status === 'Issued' || prevV.status === 'Partial') && prevV.netDue - prevV.amountPaid > 0) || danglingCarried) {
           const carriedPrev: FeeVoucher = { ...prevV, status: 'Carried', carryForwardMonth: v.month };
           const pIndex = result.findIndex((item) => item.id === prevV.id);
           if (pIndex !== -1) result[pIndex] = carriedPrev;
@@ -1383,6 +1386,25 @@ export function voucherValuesDiffer(a: FeeVoucher, b: FeeVoucher): boolean {
 }
 
 /** Vouchers of `after` that are new or whose values differ from `before`. */
+/**
+ * Deleting a voucher that had absorbed an earlier voucher's balance: those earlier vouchers go back to open
+ * (Issued, or Partial when part-paid) with the carry month cleared. Only vouchers carried INTO a deleted month
+ * are touched; write-off-closed vouchers are left alone (reverse the write-off instead).
+ */
+export function restoreVouchersAbsorbedByDeleted(remaining: FeeVoucher[], deleted: FeeVoucher[]): FeeVoucher[] {
+  const gone = new Set(deleted.map((d) => `${d.studentId}|${d.month}`));
+  return remaining.map((v) => {
+    if (v.status !== 'Carried' || v.writeOffId || !v.carryForwardMonth) return v;
+    if (!gone.has(`${v.studentId}|${v.carryForwardMonth}`)) return v;
+    return {
+      ...v,
+      status: ((v.amountPaid || 0) > 0 ? 'Partial' : 'Issued') as VoucherStatus,
+      carryForwardMonth: undefined,
+      carriedLateFine: undefined,
+    };
+  });
+}
+
 export function getChangedVouchers(before: FeeVoucher[], after: FeeVoucher[]): FeeVoucher[] {
   const prior = new Map(before.map((v) => [v.id, v]));
   return after.filter((v) => {
@@ -1845,6 +1867,13 @@ export interface UndoCarryForwardResult {
 export function applyUndoCarryForward(list: FeeVoucher[], voucherId: string): UndoCarryForwardResult {
   const voucher = list.find((v) => v.id === voucherId);
   if (!voucher) return { ok: false, error: 'Voucher not found.', list };
+  if (voucher.writeOffId) {
+    return {
+      ok: false,
+      error: `Voucher ${voucher.voucherNo} was written off. Reverse the write-off from the Write-off register instead.`,
+      list,
+    };
+  }
   if (voucher.status !== 'Carried') {
     return {
       ok: false,
@@ -1886,19 +1915,31 @@ export interface StudentArrears {
   openVouchers: FeeVoucher[];
   outstanding: number;
   oldestOpenMonth: string;
-  /** Months in the current unbroken arrears run (oldest-first payment allocation). */
+  /**
+   * Months that still hold an unpaid balance AND whose due date has passed
+   * (as of the report date), oldest first. Payments are allocated oldest-month-first
+   * (FIFO), so the unpaid balance sits on the newest months.
+   */
   arrearsMonths: string[];
+  /** Months that hold unpaid balance but are not yet past their due date. */
+  notYetDueMonths: string[];
 }
 
-export function getStudentArrears(allVouchers: FeeVoucher[], studentId: string): StudentArrears {
+/** Local calendar date as YYYY-MM-DD (the report date used when none is given). */
+export function localTodayISO(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function getStudentArrears(allVouchers: FeeVoucher[], studentId: string, asOf?: string): StudentArrears {
   const sv = allVouchers
     .filter((v) => v.studentId === studentId && v.status !== 'Reversed')
     .sort((a, b) => a.month.localeCompare(b.month));
-  return computeArrearsFromSorted(sv);
+  return computeArrearsFromSorted(sv, asOf);
 }
 
 /** Arrears for every student in ONE pass over the vouchers (O(vouchers)). */
-export function getArrearsByStudent(allVouchers: FeeVoucher[]): Map<string, StudentArrears> {
+export function getArrearsByStudent(allVouchers: FeeVoucher[], asOf?: string): Map<string, StudentArrears> {
   const grouped = new Map<string, FeeVoucher[]>();
   for (const v of allVouchers) {
     if (v.status === 'Reversed') continue;
@@ -1909,7 +1950,7 @@ export function getArrearsByStudent(allVouchers: FeeVoucher[]): Map<string, Stud
   const out = new Map<string, StudentArrears>();
   grouped.forEach((list, studentId) => {
     list.sort((a, b) => a.month.localeCompare(b.month));
-    out.set(studentId, computeArrearsFromSorted(list));
+    out.set(studentId, computeArrearsFromSorted(list, asOf));
   });
   return out;
 }
@@ -1935,13 +1976,13 @@ export interface StudentLedgerSummary {
  * Summing only each voucher's new charges (net due - previous balance) makes
  * billed - deposited equal the outstanding amount carried by the latest voucher.
  */
-export function getStudentLedgerSummary(allVouchers: FeeVoucher[], studentId: string, deposited: number): StudentLedgerSummary {
+export function getStudentLedgerSummary(allVouchers: FeeVoucher[], studentId: string, deposited: number, asOf?: string): StudentLedgerSummary {
   const sv = allVouchers
     .filter((v) => v.studentId === studentId && v.status !== 'Reversed')
     .sort((a, b) => a.month.localeCompare(b.month));
   const opening = sv.length > 0 ? Number(sv[0].prevBalance) || 0 : 0;
   const billed = sv.reduce((s, v, i) => s + v.netDue - (i === 0 ? 0 : Number(v.prevBalance) || 0), 0);
-  const arrears = computeArrearsFromSorted(sv);
+  const arrears = computeArrearsFromSorted(sv, asOf);
   return {
     billed,
     openingBalance: opening > 0 ? opening : 0,
@@ -1954,40 +1995,50 @@ export function getStudentLedgerSummary(allVouchers: FeeVoucher[], studentId: st
   };
 }
 
-function computeArrearsFromSorted(sv: FeeVoucher[]): StudentArrears {
+function computeArrearsFromSorted(sv: FeeVoucher[], asOf: string = localTodayISO()): StudentArrears {
   const hasDestination = (v: FeeVoucher) =>
     sv.some((o) => o.id !== v.id && o.month > v.month && (!v.carryForwardMonth || o.month === v.carryForwardMonth));
 
   const openVouchers = sv.filter((v) => {
     if (v.netDue - v.amountPaid <= 0) return false;
+    if (v.writeOffId) return false; // written off: closed by an explicit, reversible write-off
     if (v.status === 'Carried') return !hasDestination(v);
     return true;
   });
 
   const outstanding = openVouchers.reduce((sum, v) => sum + (v.netDue - v.amountPaid), 0);
 
-  // Age of each open voucher's debt: walk back through the chain while the
-  // prior balance folded into the voucher was not fully cleared by its payments.
-  const months = new Set<string>();
-  for (const open of openVouchers) {
-    months.add(open.month);
-    let idx = sv.findIndex((v) => v.id === open.id);
-    let cur = open;
-    while (idx > 0 && cur.prevBalance > 0 && cur.amountPaid < cur.prevBalance) {
-      const prev = sv[idx - 1];
-      if (prev.status !== 'Carried' || prev.netDue - prev.amountPaid <= 0) break;
-      months.add(prev.month);
-      cur = prev;
-      idx -= 1;
-    }
+  // Age of the debt. Payments are treated as clearing the OLDEST months first
+  // (FIFO), so what is still owed sits on the newest months. Each month can hold
+  // at most its own new charge (net due minus the balance it carried in; the first
+  // voucher also holds any opening balance). Walk newest -> oldest handing out the
+  // outstanding amount; a month with any balance left is an unpaid month.
+  const balanceMonths: string[] = [];
+  let remaining = outstanding;
+  for (let i = sv.length - 1; i >= 0 && remaining > 0; i--) {
+    const v = sv[i];
+    const charge = Math.max(0, i === 0 ? v.netDue : v.netDue - (Number(v.prevBalance) || 0));
+    // Anything the charges cannot explain lands on the oldest month.
+    const take = i === 0 ? remaining : Math.min(remaining, charge);
+    if (take > 0) balanceMonths.push(v.month);
+    remaining -= take;
   }
-  const arrearsMonths = Array.from(months).sort();
+  balanceMonths.sort();
+
+  // A month counts as defaulted only once its voucher's due date has passed.
+  const dueDateOf = (month: string): string => {
+    const v = sv.find((x) => x.month === month);
+    return v?.dueDate && v.dueDate.includes('-') ? v.dueDate : `${month}-31`; // fallback: month end
+  };
+  const arrearsMonths = balanceMonths.filter((m) => dueDateOf(m) < asOf);
+  const notYetDueMonths = balanceMonths.filter((m) => dueDateOf(m) >= asOf);
 
   return {
     openVouchers,
     outstanding,
     oldestOpenMonth: arrearsMonths[0] || '',
     arrearsMonths,
+    notYetDueMonths,
   };
 }
 
@@ -2034,4 +2085,23 @@ export function shouldStoreTemplateRow(item: {
   const amount = Math.max(0, Number(item.defaultAmount) || 0);
   const labelChanged = item.label.trim() !== '' && item.label.trim() !== (item.inheritedLabel ?? '').trim();
   return amount !== item.inheritedAmount || labelChanged;
+}
+
+
+/** The only fee heads a student-level template may hold. Everything else comes from the profile, class or global rows. */
+export const STUDENT_TEMPLATE_KINDS: ParticularKind[] = ['Flex1', 'Flex2', 'Flex3', 'Flex4', 'Fine'];
+
+/**
+ * Template rules, applied wherever templates are saved or used:
+ *  - the discount is not a template amount (it comes from the student profile and is saved in each voucher):
+ *    no student/class Discount rows, and the global "Discount in Fee" row only supplies the label (amount 0);
+ *  - a student-level template holds only the four flex heads and Fine (from the CSV upload).
+ */
+export function sanitizeTemplates<T extends { kind: string; studentId?: string | null; classId?: string | null; defaultAmount: number }>(
+  list: T[]
+): T[] {
+  return list
+    .filter((t) => !(t.kind === 'Discount' && (t.studentId || t.classId)))
+    .filter((t) => !t.studentId || (STUDENT_TEMPLATE_KINDS as string[]).includes(t.kind))
+    .map((t) => (t.kind === 'Discount' && t.defaultAmount !== 0 ? { ...t, defaultAmount: 0 } : t));
 }

@@ -1,7 +1,8 @@
+import { PAYMENT_MODES, isPaymentMode, paymentModeText, type PaymentMode } from '../utils/paymentMode';
 import React, { useState, useEffect, useMemo } from 'react';
 import { CSV_REG_NO } from '../utils/csvHeaders';
 import { useApp } from '../context/AppContext';
-import { formatCurrency, formatMonthName, formatStudentAge, getArrearsByStudent, type StudentArrears } from '../utils/feeMath';
+import { formatCurrency, formatMonthName, formatStudentAge, getArrearsByStudent, localTodayISO, type StudentArrears } from '../utils/feeMath';
 import { downloadCsv } from '../utils/csv';
 import { apiFetchFineSincePayment } from '../services/apiSync';
 import { StudentFeeLedger } from './StudentFeeLedger';
@@ -32,7 +33,6 @@ import {
   HandCoins,
   FileDown,
   FileSpreadsheet,
-  Download,
   CalendarDays,
   Scale,
   Copy,
@@ -46,14 +46,17 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
+  Eraser,
 } from 'lucide-react';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { WriteOffModal } from './WriteOffModal';
+import { WriteOffRegister } from './WriteOffRegister';
 
 export interface ReportsViewProps {
-  initialReportType?: 'feeCollection' | 'studentLedger' | 'outstanding';
+  initialReportType?: 'feeCollection' | 'studentLedger' | 'outstanding' | 'writeOffs';
   initialStudentId?: string;
-  onReportTypeChange?: (type: 'feeCollection' | 'studentLedger' | 'outstanding') => void;
+  onReportTypeChange?: (type: 'feeCollection' | 'studentLedger' | 'outstanding' | 'writeOffs') => void;
   onStudentIdChange?: (id: string | undefined) => void;
 }
 
@@ -62,6 +65,10 @@ type FeeReportTab = 'quick' | 'dateRange' | 'classWise' | 'studentWise' | 'pendi
 type QuickPeriod = 'today' | 'thisMonth' | 'lastMonth';
 
 interface ReportRow {
+  voucherId: string;
+  txnNo: string;
+  /** Payment mode of this payment ('' for rows that are not payments, e.g. pending vouchers). */
+  paymentMode: string;
   date: string;
   regNo: string;
   studentName: string;
@@ -86,13 +93,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onReportTypeChange,
   onStudentIdChange,
 }) => {
-  const { activeMonth, classes, vouchers, students, institute, bankAccounts, transactions, themeConfig, historyFrom, ensureHistoryLoaded, ensureStudentHistory } = useApp();
+  const { activeMonth, classes, vouchers, students, institute, bankAccounts, transactions, themeConfig, historyFrom, ensureHistoryLoaded, ensureStudentHistory, hasPermission } = useApp();
+  const [writeOffStudentId, setWriteOffStudentId] = useState<string | null>(null);
   const preset = THEME_COLOR_PRESETS[themeConfig?.color || 'teal'] || THEME_COLOR_PRESETS.teal;
 
-  const [reportType, setReportType] = useState<'feeCollection' | 'studentLedger' | 'outstanding'>(
+  const [reportType, setReportType] = useState<'feeCollection' | 'studentLedger' | 'outstanding' | 'writeOffs'>(
     initialReportType || 'feeCollection'
   );
   const [feeReportTab, setFeeReportTab] = useState<FeeReportTab>('quick');
+  // Payment modes the collection reports are limited to (empty = every mode).
+  const [modeFilter, setModeFilter] = useState<string[]>([]);
   const [selectedMetricKey, setSelectedMetricKey] = useState<string>('collection');
   const [selectedStudentForLedger, setSelectedStudentForLedger] = useState<string | undefined>(
     initialStudentId
@@ -110,7 +120,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
   }, [initialStudentId]);
 
-  const handleTabChange = (type: 'feeCollection' | 'studentLedger' | 'outstanding') => {
+  const handleTabChange = (type: 'feeCollection' | 'studentLedger' | 'outstanding' | 'writeOffs') => {
     setReportType(type);
     onReportTypeChange?.(type);
   };
@@ -133,8 +143,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [quickPeriod, setQuickPeriod] = useState<QuickPeriod>('thisMonth');
   const [dateFrom, setDateFrom] = useState<string>(() => `${todayStr.slice(0, 7)}-01`);
   const [dateTo, setDateTo] = useState<string>(todayStr);
-  const [dateRangeRows, setDateRangeRows] = useState<ReportRow[]>([]);
-  const [dateRangeGenerated, setDateRangeGenerated] = useState(true);
 
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [classDateFilter, setClassDateFilter] = useState<
@@ -169,9 +177,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     txns
       .map((t) => {
         const v = vouchers.find((x) => x.id === t.voucherId);
+        // Balance after this payment: the voucher's amount less every payment up to and including this one
+        // (date, then transaction number). Uses all payments, so report filters never change it.
+        const paidThrough = transactions
+          .filter(
+            (o) =>
+              o.voucherId === t.voucherId &&
+              (o.date < t.date ||
+                (o.date === t.date && (o.txnNo || '').localeCompare(t.txnNo || '', undefined, { numeric: true }) <= 0))
+          )
+          .reduce((sum, o) => sum + o.amount, 0);
         const s = students.find((x) => x.id === t.studentId);
         const cls = classes.find((c) => c.id === (v?.classId || s?.classId));
         return {
+          voucherId: t.voucherId,
+          txnNo: t.txnNo || '',
+          paymentMode: (t.paymentMode as string) || '',
           date: t.date,
           regNo: s?.regNo || '',
           studentName: s?.name || '—',
@@ -179,18 +200,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           feeMonth: v?.month ? formatMonthName(v.month) : '—',
           total: v?.netDue ?? t.amount,
           paid: t.amount,
-          balance: (v?.netDue ?? 0) - (v?.amountPaid ?? 0),
+          balance: v ? v.netDue - paidThrough : 0,
         };
       })
       .sort((a, b) => (a.date < b.date ? 1 : -1));
 
-  // Sync date range rows when dates or transactions change
-  useEffect(() => {
-    if (dateFrom && dateTo) {
-      const filtered = transactions.filter((t) => t.date >= dateFrom && t.date <= dateTo);
-      setDateRangeRows(buildReportRows(filtered));
-    }
-  }, [dateFrom, dateTo, transactions, vouchers, students, classes]);
+  // The date-range report follows the pickers and the loaded transactions; there is no separate "generate" step.
+  const dateRangeRows: ReportRow[] =
+    dateFrom && dateTo ? buildReportRows(transactions.filter((t) => t.date >= dateFrom && t.date <= dateTo)) : [];
 
   const quickRows: ReportRow[] = (() => {
     if (quickPeriod === 'today') {
@@ -262,15 +279,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     ? buildReportRows(transactions.filter((t) => t.studentId === selectedStudentId))
     : [];
 
-  const handleGenerateDateRange = () => {
-    if (!dateFrom || !dateTo) return;
-    const rows = buildReportRows(
-      transactions.filter((t) => t.date >= dateFrom && t.date <= dateTo)
-    );
-    setDateRangeRows(rows);
-    setDateRangeGenerated(true);
-  };
-
   // ---- Derived data ---------------------------------------------------------
 
   const monthVouchers = vouchers.filter((v) => v.month === activeMonth && v.status !== 'Reversed');
@@ -282,8 +290,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   // Open receivables: a voucher is owed only while no later voucher has
   // absorbed its balance (see getStudentArrears in feeMath).
-  const arrearsMap = getArrearsByStudent(vouchers);
-  const NO_ARREARS: StudentArrears = { openVouchers: [], outstanding: 0, oldestOpenMonth: '', arrearsMonths: [] };
+  // Report date: a month counts as unpaid only once its voucher's due date is before this date.
+  const [arrearsAsOf, setArrearsAsOf] = useState<string>(() => localTodayISO());
+  const asOfDate = /^\d{4}-\d{2}-\d{2}$/.test(arrearsAsOf) ? arrearsAsOf : localTodayISO();
+  const asOfLabel = new Date(`${asOfDate}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const arrearsMap = getArrearsByStudent(vouchers, asOfDate);
+  const NO_ARREARS: StudentArrears = { openVouchers: [], outstanding: 0, oldestOpenMonth: '', arrearsMonths: [], notYetDueMonths: [] };
   const arrearsByStudent = students.map((s) => ({ student: s, arrears: arrearsMap.get(s.id) || NO_ARREARS }));
 
   // Late fine since each student's last payment: derived and stored by the
@@ -305,7 +317,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const vouchersWithReceivable = arrearsByStudent.flatMap((x) => x.arrears.openVouchers);
 
   // Student Outstanding Balances (per student, active receivables)
-  const allOutstandingRows = arrearsByStudent
+  // The audit needs every voucher (months unpaid, oldest month, students whose open vouchers are all older than
+  // the loaded window), so full history is loaded when the tab opens; no partial figures are shown meanwhile.
+  const arrearsHistoryPending = reportType === 'outstanding' && !!historyFrom && historyFrom > '0000-01';
+  useEffect(() => {
+    if (reportType === 'outstanding' && historyFrom) void ensureHistoryLoaded('0000-01');
+  }, [reportType, historyFrom, ensureHistoryLoaded]);
+
+  const allOutstandingRows = (arrearsHistoryPending ? [] : arrearsByStudent)
     .filter(({ arrears }) => arrears.outstanding > 0)
     .map(({ student: s, arrears }) => {
       const cls = classes.find((c) => c.id === s.classId);
@@ -323,6 +342,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         fatherPhone: s.fatherPhone,
         unpaidVoucherCount: arrears.openVouchers.length,
         unpaidMonthsCount: arrears.arrearsMonths.length,
+        notYetDueCount: arrears.notYetDueMonths.length,
         oldestUnpaidMonth: arrears.oldestOpenMonth,
         formattedMonthsList: arrears.arrearsMonths.map((m) => formatMonthName(m)).join(', '),
         totalOutstanding: arrears.outstanding,
@@ -397,6 +417,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const pendingRows: ReportRow[] = allOutstandingRows.flatMap((r) =>
     r.openVouchers.map((v) => ({
+      voucherId: v.id,
+      txnNo: '',
+      paymentMode: '',
       date: v.dueDate,
       regNo: r.regNo,
       studentName: r.name,
@@ -611,9 +634,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       { header: 'Status', text: true, value: (r) => (r.status === 'AutoDeactivated' ? 'Auto-Deactivated' : String(r.status || '')) },
       { header: 'Father Name', text: true, value: (r) => r.fatherName || '' },
       { header: 'Phone', text: true, value: (r) => r.fatherPhone || '' },
-      { header: 'Months Unpaid', value: (r) => r.unpaidMonthsCount },
+      { header: `Months Unpaid (as of ${asOfDate})`, value: (r) => r.unpaidMonthsCount },
       { header: 'Fine Since Last Payment', value: (r) => r.fineSincePayment ?? '', total: totalFine },
-      { header: 'Arrears (Net)', value: (r) => r.totalOutstanding, total: totalPending },
+      { header: 'Arrears', value: (r) => r.totalOutstanding, total: totalPending },
     ];
     return {
       columns,
@@ -653,7 +676,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       cells.map((v, c) => (t.columns[c].text ? quote(v) : v)).join(',');
     const csvContent =
       '\uFEFF' + [t.headers.map(quote).join(','), ...t.rows.map(line), line(t.totals)].join('\n');
-    downloadCsv(`Student_Fee_Arrears_${activeMonth}.csv`, csvContent);
+    downloadCsv(`Student_Fee_Arrears_${asOfDate}.csv`, csvContent);
     setArrearsCsvDownloaded(true);
     setTimeout(() => setArrearsCsvDownloaded(false), 2000);
   };
@@ -670,6 +693,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         fatherName: r.fatherName,
         fatherPhone: r.fatherPhone,
         unpaidMonthsCount: r.unpaidMonthsCount,
+        notYetDueCount: r.notYetDueCount,
         oldestUnpaidMonth: r.oldestUnpaidMonth,
         totalOutstanding: r.totalOutstanding,
         fineSincePayment: r.fineSincePayment ?? 0,
@@ -684,7 +708,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           classes,
           themeColor: THEME_COLOR_PRESETS[themeConfig?.color]?.primaryColor,
         },
-        monthLabel
+        monthLabel,
+        undefined,
+        asOfLabel
       );
     } finally {
       setIsSavingArrearsPdf(false);
@@ -703,6 +729,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         fatherName: r.fatherName,
         fatherPhone: r.fatherPhone,
         unpaidMonthsCount: r.unpaidMonthsCount,
+        notYetDueCount: r.notYetDueCount,
         oldestUnpaidMonth: r.oldestUnpaidMonth,
         totalOutstanding: r.totalOutstanding,
         fineSincePayment: r.fineSincePayment ?? 0,
@@ -717,7 +744,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           classes,
           themeColor: THEME_COLOR_PRESETS[themeConfig?.color]?.primaryColor,
         },
-        monthLabel
+        monthLabel,
+        asOfLabel
       );
     } finally {
       setIsPrintingArrears(false);
@@ -734,21 +762,50 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   // ---- Report export helpers -------------------------------------------------
 
-  const REPORT_HEADERS = ['Sr#', 'Date', CSV_REG_NO, 'Student Name', 'Class', 'Fee Month', 'Total', 'Paid', 'Balance'];
+  const NO_MODE = '__none';
+  const modeKey = (m: string) => (isPaymentMode(m) ? m : NO_MODE);
+  const modeLabel = (key: string) => (key === NO_MODE ? 'Not recorded' : paymentModeText(key as PaymentMode));
 
-  const ReportTable: React.FC<{ rows: ReportRow[]; title: string; filename: string }> = ({
-    rows,
-    title,
-    filename,
+  const ReportTable: React.FC<{ rows: ReportRow[]; title: string; filename: string; showMode?: boolean }> = ({
+    rows: allRows,
+    title: baseTitle,
+    filename: baseFilename,
+    showMode = true,
   }) => {
+    // Payment-mode filter (collection reports only; unpaid-voucher lists have no payments).
+    const activeModes = showMode ? modeFilter : [];
+    const filteredRows = useMemo(
+      () => (activeModes.length > 0 ? allRows.filter((r) => activeModes.includes(modeKey(r.paymentMode))) : allRows),
+      [allRows, activeModes.join('|')]
+    );
+    const rows = filteredRows;
+    const modeSuffix = activeModes.length > 0 ? activeModes.map(modeLabel).join(' + ') : '';
+    const title = modeSuffix ? `${baseTitle} — Mode: ${modeSuffix}` : baseTitle;
+    const filename = modeSuffix
+      ? baseFilename.replace(/(\.csv)?$/i, `_${modeSuffix.replace(/[^a-zA-Z0-9]+/g, '-')}$1`)
+      : baseFilename;
+    const REPORT_HEADERS = [
+      'Sr#', 'Date', CSV_REG_NO, 'Student Name', 'Class', 'Fee Month',
+      ...(showMode ? ['Payment Mode', 'Paid', 'Balance After'] : ['Total', 'Paid', 'Balance']),
+    ];
+    const modeText = (r: ReportRow) => (r.paymentMode ? paymentModeText(r.paymentMode as PaymentMode) : '—');
+    const modesPresent = useMemo(() => {
+      const present = new Set(allRows.map((r) => modeKey(r.paymentMode)));
+      return [...PAYMENT_MODES, ...(present.has(NO_MODE) ? [NO_MODE] : [])] as string[];
+    }, [allRows]);
+    const paidByMode = useMemo(() => {
+      const m = new Map<string, number>();
+      for (const r of filteredRows) m.set(modeKey(r.paymentMode), (m.get(modeKey(r.paymentMode)) || 0) + r.paid);
+      return [...m.entries()].filter(([, v]) => v !== 0);
+    }, [filteredRows]);
     const [copied, setCopied] = useState(false);
     const [csvDownloaded, setCsvDownloaded] = useState(false);
     const [isPrinting, setIsPrinting] = useState(false);
     const [isSavingPdf, setIsSavingPdf] = useState(false);
-    const [sortField, setSortField] = useState<'sr' | 'date' | 'regNo' | 'studentName' | 'className' | 'feeMonth' | 'total' | 'paid' | 'balance'>('sr');
+    const [sortField, setSortField] = useState<'sr' | 'date' | 'regNo' | 'studentName' | 'className' | 'feeMonth' | 'paymentMode' | 'total' | 'paid' | 'balance'>('sr');
     const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
 
-    const handleSort = (field: 'sr' | 'date' | 'regNo' | 'studentName' | 'className' | 'feeMonth' | 'total' | 'paid' | 'balance') => {
+    const handleSort = (field: 'sr' | 'date' | 'regNo' | 'studentName' | 'className' | 'feeMonth' | 'paymentMode' | 'total' | 'paid' | 'balance') => {
       if (sortField === field) {
         setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'));
       } else {
@@ -757,7 +814,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
     };
 
-    const renderSortIcon = (field: 'sr' | 'date' | 'regNo' | 'studentName' | 'className' | 'feeMonth' | 'total' | 'paid' | 'balance') => {
+    const renderSortIcon = (field: 'sr' | 'date' | 'regNo' | 'studentName' | 'className' | 'feeMonth' | 'paymentMode' | 'total' | 'paid' | 'balance') => {
       if (sortField !== field) {
         return <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-600 transition shrink-0" />;
       }
@@ -790,14 +847,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           case 'feeMonth':
             cmp = a.feeMonth.localeCompare(b.feeMonth);
             break;
+          case 'paymentMode':
+            cmp = modeText(a).localeCompare(modeText(b));
+            break;
           case 'total':
-            cmp = a.total - b.total;
+            cmp = (a.total ?? -1) - (b.total ?? -1);
             break;
           case 'paid':
             cmp = a.paid - b.paid;
             break;
           case 'balance':
-            cmp = a.balance - b.balance;
+            cmp = (a.balance ?? -1) - (b.balance ?? -1);
             break;
           default:
             cmp = 0;
@@ -808,9 +868,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
     const totals = rows.reduce(
       (acc, r) => ({
-        total: acc.total + r.total,
+        total: acc.total + (r.total ?? 0),
         paid: acc.paid + r.paid,
-        balance: acc.balance + r.balance,
+        balance: acc.balance + (r.balance ?? 0),
       }),
       { total: 0, paid: 0, balance: 0 }
     );
@@ -820,9 +880,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const lines = [
         REPORT_HEADERS.join('\t'),
         ...sortedRows.map((r, i) =>
-          [i + 1, r.date, r.regNo || '', r.studentName, r.className, r.feeMonth, r.total, r.paid, r.balance].join('\t')
+          [i + 1, r.date, r.regNo || '', r.studentName, r.className, r.feeMonth, ...(showMode ? [modeText(r), r.paid, r.balance] : [r.total, r.paid, r.balance])].join('\t')
         ),
-        ['TOTAL', '', '', '', '', '', totals.total, totals.paid, totals.balance].join('\t'),
+        ['TOTAL', '', '', '', '', '', ...(showMode ? ['', totals.paid, ''] : [totals.total, totals.paid, totals.balance])].join('\t'),
       ];
       const text = lines.join('\n');
       try {
@@ -852,9 +912,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         `"${(r.studentName || '').replace(/"/g, '""')}"`,
         `"${(r.className || '').replace(/"/g, '""')}"`,
         `"${(r.feeMonth || '').replace(/"/g, '""')}"`,
-        r.total,
-        r.paid,
-        r.balance,
+        ...(showMode ? [`"${modeText(r)}"`, r.paid, r.balance] : [r.total, r.paid, r.balance]),
       ]);
       const totalRow = [
         'TOTAL',
@@ -863,9 +921,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         '""',
         '""',
         '""',
-        totals.total,
-        totals.paid,
-        totals.balance,
+        ...(showMode ? ['""', totals.paid, ''] : [totals.total, totals.paid, totals.balance]),
       ];
       const csvContent =
         '\uFEFF' +
@@ -885,6 +941,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           studentName: r.studentName,
           className: r.className,
           feeMonth: r.feeMonth,
+          ...(showMode ? { paymentMode: modeText(r) } : {}),
           total: r.total,
           paid: r.paid,
           balance: r.balance,
@@ -916,6 +973,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           studentName: r.studentName,
           className: r.className,
           feeMonth: r.feeMonth,
+          ...(showMode ? { paymentMode: modeText(r) } : {}),
           total: r.total,
           paid: r.paid,
           balance: r.balance,
@@ -975,7 +1033,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {/* Toolbar (hidden when printing) */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3 print:hidden">
           <div>
-            <h4 className="font-bold text-slate-800 text-sm">{title}</h4>
+            <h4 className="font-bold text-slate-800 text-sm">{baseTitle}</h4>
             <div className="flex items-center gap-2 mt-0.5 flex-wrap">
               <span className="text-[11px] font-semibold text-slate-500 font-mono">
                 {rows.length} record{rows.length !== 1 ? 's' : ''}
@@ -989,7 +1047,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       {formatCurrency(totals.paid)}
                     </strong>
                   </span>
-                  {totals.balance > 0 && (
+                  {!showMode && totals.balance > 0 && (
                     <>
                       <span className="text-slate-300">•</span>
                       <span className="text-[11px] text-slate-500 font-medium">
@@ -1116,6 +1174,54 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
 
+        {showMode && allRows.length > 0 && (
+          <div className="flex flex-col gap-1.5 mb-3 print:hidden">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Payment mode</span>
+              <button
+                type="button"
+                onClick={() => setModeFilter([])}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                  modeFilter.length === 0
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                All modes
+              </button>
+              {modesPresent.map((m) => {
+                const on = modeFilter.includes(m);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setModeFilter((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]))}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                      on
+                        ? 'bg-teal-600 text-white border-teal-600'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {modeLabel(m)}
+                  </button>
+                );
+              })}
+            </div>
+            {paidByMode.length > 0 && (
+              <p className="text-[11px] text-slate-500 font-medium">
+                Collected by mode:{' '}
+                {paidByMode.map(([k, v], idx) => (
+                  <span key={k}>
+                    {idx > 0 && <span className="text-slate-300"> · </span>}
+                    {modeLabel(k)} <strong className="text-slate-800 font-mono">{formatCurrency(v)}</strong>
+                  </span>
+                ))}
+              </p>
+            )}
+          </div>
+        )}
+
         {rows.length === 0 ? (
           <div className="p-8 text-center text-slate-400 italic text-sm">No records found.</div>
         ) : (
@@ -1159,7 +1265,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     title="Click to sort by Student Name"
                   >
                     <div className="flex items-center gap-1">
-                      <span>Student Name</span>
+                      <span>Student Name &amp; Reg #</span>
                       {renderSortIcon('studentName')}
                     </div>
                   </th>
@@ -1183,6 +1289,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       {renderSortIcon('feeMonth')}
                     </div>
                   </th>
+                  {showMode && (
+                    <th
+                      onClick={() => handleSort('paymentMode')}
+                      className="p-2.5 cursor-pointer hover:bg-slate-200/70 transition group text-slate-700 whitespace-nowrap"
+                      title="Click to sort by Payment Mode"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Mode</span>
+                        {renderSortIcon('paymentMode')}
+                      </div>
+                    </th>
+                  )}
+                  {!showMode && (
                   <th
                     onClick={() => handleSort('total')}
                     className="p-2.5 text-right cursor-pointer hover:bg-slate-200/70 transition group text-slate-700 whitespace-nowrap"
@@ -1193,6 +1312,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       {renderSortIcon('total')}
                     </div>
                   </th>
+                  )}
                   <th
                     onClick={() => handleSort('paid')}
                     className="p-2.5 text-right cursor-pointer hover:bg-slate-200/70 transition group text-slate-700 whitespace-nowrap"
@@ -1206,10 +1326,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <th
                     onClick={() => handleSort('balance')}
                     className="p-2.5 text-right cursor-pointer hover:bg-slate-200/70 transition group text-slate-700 whitespace-nowrap"
-                    title="Click to sort by Balance"
+                    title={showMode ? 'Click to sort by Balance After' : 'Click to sort by Balance'}
                   >
                     <div className="flex items-center justify-end gap-1">
-                      <span>Balance</span>
+                      <span>{showMode ? 'Balance After' : 'Balance'}</span>
                       {renderSortIcon('balance')}
                     </div>
                   </th>
@@ -1224,7 +1344,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <td className="p-2.5 font-bold text-slate-900">{r.studentName}</td>
                     <td className="p-2.5">{r.className}</td>
                     <td className="p-2.5">{r.feeMonth}</td>
-                    <td className="p-2.5 text-right font-semibold">{formatCurrency(r.total)}</td>
+                    {showMode && (
+                      <td className="p-2.5 whitespace-nowrap">
+                        {r.paymentMode ? (
+                          <span className="inline-block text-[10px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                            {modeText(r)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                    )}
+                    {!showMode && <td className="p-2.5 text-right font-semibold">{formatCurrency(r.total)}</td>}
                     <td className="p-2.5 text-right font-bold text-emerald-700">{formatCurrency(r.paid)}</td>
                     <td className="p-2.5 text-right font-bold text-rose-600">{formatCurrency(r.balance)}</td>
                   </tr>
@@ -1232,10 +1363,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </tbody>
               <tfoot className="bg-slate-900 text-white font-bold border-t border-slate-800">
                 <tr>
-                  <td colSpan={6} className="p-2.5">TOTAL:</td>
-                  <td className="p-2.5 text-right text-teal-300">{formatCurrency(totals.total)}</td>
+                  <td colSpan={showMode ? 7 : 6} className="p-2.5">TOTAL:</td>
+                  {!showMode && <td className="p-2.5 text-right text-teal-300">{formatCurrency(totals.total)}</td>}
                   <td className="p-2.5 text-right text-emerald-400">{formatCurrency(totals.paid)}</td>
-                  <td className="p-2.5 text-right text-rose-300">{formatCurrency(totals.balance)}</td>
+                  <td className="p-2.5 text-right text-rose-300">{showMode ? '' : formatCurrency(totals.balance)}</td>
                 </tr>
               </tfoot>
             </table>
@@ -1318,10 +1449,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <Users className="w-4 h-4" />
           Outstanding Arrears ({allOutstandingRows.length})
         </button>
+        <button
+          onClick={() => handleTabChange('writeOffs')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            reportType === 'writeOffs'
+              ? 'bg-teal-600 text-white shadow-xs'
+              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <FileText className="w-4 h-4" />
+          Write-offs
+        </button>
       </div>
+      <WriteOffModal studentId={writeOffStudentId} onClose={() => setWriteOffStudentId(null)} />
 
       {reportType === 'studentLedger' ? (
         <StudentFeeLedger initialStudentId={selectedStudentForLedger} />
+      ) : reportType === 'writeOffs' ? (
+        <WriteOffRegister />
       ) : reportType === 'outstanding' ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
           <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
@@ -1342,6 +1487,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <option value="nonActive">Not Active ({allOutstandingRows.filter((r) => r.status !== 'Active').length})</option>
                 </select>
               </label>
+              <div className="mt-1.5 ml-3 inline-flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
+                Date:
+                <DatePicker
+                  idPrefix="input-arrears-as-of"
+                  value={arrearsAsOf}
+                  onChange={setArrearsAsOf}
+                  themeColor="teal"
+                  allowClear={false}
+                  size="sm"
+                  className="w-36"
+                />
+              </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 Total Pending Arrears:{' '}
                 <strong className="text-rose-700 font-bold font-mono">
@@ -1476,16 +1633,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     </div>
                   </th>
                   <th
-                    onClick={() => handleArrearsSort('regNo')}
-                    className="p-3 cursor-pointer hover:bg-slate-200/70 transition group text-slate-700 whitespace-nowrap"
-                    title="Click to sort by Registration Number"
-                  >
-                    <div className="flex items-center gap-1">
-                      <span>Reg #</span>
-                      {renderArrearsSortIcon('regNo')}
-                    </div>
-                  </th>
-                  <th
                     onClick={() => handleArrearsSort('class')}
                     className="p-3 cursor-pointer hover:bg-slate-200/70 transition group text-slate-700 whitespace-nowrap"
                     title="Click to sort by Academic Class"
@@ -1528,14 +1675,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <th
                     onClick={() => handleArrearsSort('outstanding')}
                     className="p-3 text-right cursor-pointer hover:bg-slate-200/70 transition group text-slate-700 whitespace-nowrap"
-                    title="Click to sort by Arrears (Net)"
+                    title="Click to sort by Arrears"
                   >
                     <div className="flex items-center justify-end gap-1">
-                      <span>Arrears (Net)</span>
+                      <span>Arrears</span>
                       {renderArrearsSortIcon('outstanding')}
                     </div>
                   </th>
-                  <th className="p-3 text-center">Action</th>
+                  <th className="p-3 text-center w-28">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1545,10 +1692,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <td className="p-3">
                         <div className="flex items-center gap-2.5">
                           <StudentAvatar photoUrl={r.photoUrl} name={r.name} size="xs" />
-                          <span className="font-bold text-slate-900">{r.name}</span>
+                          <div>
+                            <span className="font-bold text-slate-900 block">{r.name}</span>
+                            <span className="font-mono text-[11px] font-semibold text-slate-500">{r.regNo}</span>
+                          </div>
                         </div>
                       </td>
-                      <td className="p-3 font-mono font-semibold text-slate-600 whitespace-nowrap">{r.regNo}</td>
                       <td className="p-3 font-semibold text-slate-800">{r.className}</td>
                       <td className="p-3 whitespace-nowrap">
                         <span
@@ -1585,7 +1734,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             </span>
                           </div>
                           <span className="text-[11px] text-slate-500 font-medium">
-                            Due since {formatMonthName(r.oldestUnpaidMonth)}
+                            {r.oldestUnpaidMonth
+                              ? `Due since ${formatMonthName(r.oldestUnpaidMonth)}`
+                              : 'Not yet due'}
+                            {r.oldestUnpaidMonth && r.notYetDueCount > 0 ? ` (+${r.notYetDueCount} not yet due)` : ''}
                           </span>
                         </div>
                       </td>
@@ -1597,23 +1749,37 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="p-3 text-center">
-                        <button
-                          onClick={() => {
-                            handleSelectStudentForLedger(r.studentId);
-                            handleTabChange('studentLedger');
-                          }}
-                          className="px-2.5 py-1 bg-teal-50 hover:bg-teal-100 text-teal-700 font-bold rounded-lg transition text-[11px] cursor-pointer"
-                        >
-                          View Ledger
-                        </button>
+                      <td className="p-3 text-center w-28">
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            onClick={() => {
+                              handleSelectStudentForLedger(r.studentId);
+                              handleTabChange('studentLedger');
+                            }}
+                            className="p-2 bg-teal-50 hover:bg-teal-100 text-teal-700 rounded-lg transition cursor-pointer"
+                            title="View Ledger"
+                            aria-label="View Ledger"
+                          >
+                            <BookMarked className="w-4 h-4" />
+                          </button>
+                          {hasPermission('fees.writeoff') && (
+                            <button
+                              onClick={() => setWriteOffStudentId(r.studentId)}
+                              className="p-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg transition cursor-pointer"
+                              title="Write Off Outstanding"
+                              aria-label="Write Off Outstanding"
+                            >
+                              <Eraser className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={8} className="p-8 text-center text-slate-400 italic">
-                      Zero outstanding defaulter arrears found!
+                    <td colSpan={7} className="p-8 text-center text-slate-400 italic">
+                      {arrearsHistoryPending ? 'Loading full fee history…' : 'Zero outstanding defaulter arrears found!'}
                     </td>
                   </tr>
                 )}
@@ -1764,25 +1930,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </label>
                       <DatePicker value={dateTo} onChange={setDateTo} themeColor="teal" allowClear={false} className="w-44" />
                     </div>
-                    <button
-                      onClick={handleGenerateDateRange}
-                      disabled={!dateFrom || !dateTo}
-                      className="flex items-center gap-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-teal-600 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
-                    >
-                      <Download className="w-4 h-4" />
-                      Generate Report
-                    </button>
                   </div>
-                  {dateRangeGenerated ? (
+                  {dateFrom && dateTo && dateFrom > dateTo ? (
+                    <div className="p-8 text-center text-rose-500 italic text-sm">
+                      The From date is after the To date.
+                    </div>
+                  ) : (
                     <ReportTable
                       rows={dateRangeRows}
                       title={`Fee Collection Report — ${dateFrom} to ${dateTo}`}
                       filename={`Fee_Collection_${dateFrom}_to_${dateTo}.csv`}
                     />
-                  ) : (
-                    <div className="p-8 text-center text-slate-400 italic text-sm">
-                      Select a from/to date range and click Generate Report.
-                    </div>
                   )}
                 </div>
               )}
@@ -1954,6 +2112,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="space-y-5">
                   {pendingRows.length > 0 ? (
                     <ReportTable
+                      showMode={false}
                       rows={pendingRows}
                       title={`Pending Fee Report (${formatMonthName(activeMonth)})`}
                       filename={`Pending_Fee_Report_${activeMonth}.csv`}

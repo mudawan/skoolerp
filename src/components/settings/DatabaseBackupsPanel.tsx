@@ -119,6 +119,17 @@ export const DatabaseBackupsPanel: React.FC = () => {
     }
   };
 
+  // How many rows of each kind a backup file holds. New-format files carry per-table counts;
+  // files made by older versions list their records under fixed names.
+  const backupCount = (data: any, table: string, legacyKey?: string): number => {
+    if (!data) return 0;
+    if (data.counts && typeof data.counts[table] === 'number') return data.counts[table];
+    const legacy = data[legacyKey || table];
+    return Array.isArray(legacy) ? legacy.length : 0;
+  };
+  const backupTableList = (data: any): Array<[string, number]> =>
+    data?.counts ? Object.entries(data.counts as Record<string, number>).filter(([, n]) => n > 0).sort((a, b) => a[0].localeCompare(b[0])) : [];
+
   const handleDownloadBackup = () => {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const fileName = `skooler_backup_${timestamp}.json`;
@@ -142,6 +153,7 @@ export const DatabaseBackupsPanel: React.FC = () => {
         if (!json || typeof json !== 'object') {
           throw new Error('Invalid JSON format');
         }
+        if (json.format === 'skooler-backup' && !json.tables) throw new Error('This backup file is incomplete.');
         setParsedBackupData(json);
       } catch (err: any) {
         setParseError('Failed to parse backup file: ' + (err?.message || 'Invalid JSON'));
@@ -231,7 +243,7 @@ export const DatabaseBackupsPanel: React.FC = () => {
               <div>
                 <h4 className="font-bold text-slate-900 text-sm">Download Database Backup</h4>
                 <p className="text-xs text-slate-500">
-                  Export complete snapshot of all school records as a portable JSON payload.
+                  Complete copy of everything this school owns: students, fees, collections, bank statements, user accounts, settings and history. Keep the file safe: it contains password hashes.
                 </p>
               </div>
             </div>
@@ -317,10 +329,12 @@ export const DatabaseBackupsPanel: React.FC = () => {
 
                 {parsedBackupData && (
                   <div className="grid grid-cols-2 gap-1 text-[11px] text-indigo-800 border-t border-indigo-200/60 pt-1.5">
-                    <div>Students: <strong>{parsedBackupData.students?.length || 0}</strong></div>
-                    <div>Vouchers: <strong>{parsedBackupData.vouchers?.length || 0}</strong></div>
-                    <div>Collections: <strong>{parsedBackupData.collections?.length || 0}</strong></div>
-                    <div>Users: <strong>{parsedBackupData.users?.length || 0}</strong></div>
+                    <div>Students: <strong>{backupCount(parsedBackupData, 'students')}</strong></div>
+                    <div>Vouchers: <strong>{backupCount(parsedBackupData, 'vouchers')}</strong></div>
+                    <div>Collections: <strong>{backupCount(parsedBackupData, 'collections')}</strong></div>
+                    <div>Users: <strong>{backupCount(parsedBackupData, 'users')}</strong></div>
+                    <div>Bank statement entries: <strong>{backupCount(parsedBackupData, 'bank_statement_transactions')}</strong></div>
+                    <div>Audit logs: <strong>{backupCount(parsedBackupData, 'audit_logs', 'auditLogs')}</strong></div>
                   </div>
                 )}
               </div>
@@ -461,9 +475,32 @@ export const DatabaseBackupsPanel: React.FC = () => {
 
             <div className="bg-amber-50 border border-amber-200/80 rounded-xl p-3 text-xs text-amber-800 space-y-1">
               <div className="font-bold">Backup Summary:</div>
-              <div>• Students to load: {parsedBackupData?.students?.length || 0}</div>
-              <div>• Fee Vouchers to load: {parsedBackupData?.vouchers?.length || 0}</div>
-              <div>• Collections to load: {parsedBackupData?.collections?.length || 0}</div>
+              <div>• Students to load: {backupCount(parsedBackupData, 'students')}</div>
+              <div>• Fee Vouchers to load: {backupCount(parsedBackupData, 'vouchers')}</div>
+              <div>• Collections to load: {backupCount(parsedBackupData, 'collections')}</div>
+              {parsedBackupData?.format === 'skooler-backup' ? (
+                <>
+                  <div>• Bank statement entries to load: {backupCount(parsedBackupData, 'bank_statement_transactions')}</div>
+                  <div>• User accounts to load: {backupCount(parsedBackupData, 'users')}</div>
+                  <div className="pt-1 text-[11px] text-amber-700">
+                    Saved {parsedBackupData.exportedAt ? new Date(parsedBackupData.exportedAt).toLocaleString() : ''}. Everything the school owns is replaced, in one step: if anything cannot be restored, nothing is changed.
+                  </div>
+                  {backupTableList(parsedBackupData).length > 0 && (
+                    <details className="text-[11px] text-amber-800 pt-0.5">
+                      <summary className="cursor-pointer font-semibold">All {backupTableList(parsedBackupData).length} record types</summary>
+                      <div className="grid grid-cols-2 gap-x-3 pt-1">
+                        {backupTableList(parsedBackupData).map(([t, n]) => (
+                          <div key={t} className="truncate">{t.replace(/_/g, ' ')}: <strong>{n}</strong></div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </>
+              ) : (
+                <div className="pt-1 text-[11px] text-amber-700">
+                  This file was made by an older version and does not include bank statements or user accounts. Those are left as they are.
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-2">

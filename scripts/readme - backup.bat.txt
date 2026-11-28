@@ -12,6 +12,7 @@ Restoring
 
 Restore it with pg_restore -d school_db <file> rather than psql.
 
+pg_restore.exe --username postgres --no-owner --no-privileges -d <db_id> <dump_file.dump>
 
 
 ################################

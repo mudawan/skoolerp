@@ -104,6 +104,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     admissionDate: student?.admissionDate
       ? (normalizeDateToISO(student.admissionDate) || student.admissionDate)
       : new Date().toISOString().split('T')[0],
+    attendanceStartDate: student?.attendanceStartDate ? (normalizeDateToISO(student.attendanceStartDate) || student.attendanceStartDate) : '',
     firstBillingMonth: (() => {
       if (student?.firstBillingMonth) return student.firstBillingMonth;
       const now = new Date();
@@ -197,7 +198,9 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       setMatchedFamilyInfo({ id: match.id, familyNo: match.familyNo, headName: match.headName });
     } else {
       setFormData((prev) => {
-        if (isAutoPopulatedFamily) {
+        // Registering: a new ID with no family means a new family is made on save.
+        // Editing: the student stays put until the operator answers the prompt on save.
+        if (isAutoPopulatedFamily && !isEdit) {
           return { ...prev, fatherNationalId: nationalIdValue, familyId: '' };
         }
         return { ...prev, fatherNationalId: nationalIdValue };
@@ -302,7 +305,10 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     );
   }, [formData.regNo, students, student]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  // Asked when a student's father National ID is edited to one that no family has.
+  const [cnicChoice, setCnicChoice] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent, cnicScope?: 'newFamily' | 'wholeFamily') => {
     e.preventDefault();
     setFormError('');
 
@@ -362,6 +368,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       name: formData.name.trim(),
       admissionDate: normalizeDateToISO(formData.admissionDate) || formData.admissionDate,
       firstBillingMonth: formData.firstBillingMonth?.trim() || undefined,
+      attendanceStartDate: formData.attendanceStartDate ? (normalizeDateToISO(formData.attendanceStartDate) || formData.attendanceStartDate) : '',
       classId: formData.classId,
       monthlyDiscount: Math.max(0, Number(formData.monthlyDiscount) || 0),
       mobileNumber: formData.mobileNumber.trim() || undefined,
@@ -390,7 +397,12 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     };
 
     if (isEdit && student) {
-      const res = await updateStudent(student.id, payload);
+      const cnicEdited = normalizeNationalId(formData.fatherNationalId) !== normalizeNationalId(student.fatherNationalId);
+      if (cnicEdited && !cnicScope && !findMatchingFamily(formData.fatherNationalId)) {
+        setCnicChoice(true);
+        return;
+      }
+      const res = await updateStudent(student.id, payload, cnicScope ? { cnicScope } : undefined);
       if (res.success) {
         onSuccess();
       } else {
@@ -633,6 +645,23 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 </p>
               </div>
 
+              {/* Attendance start (only for a student who joins after the school's attendance start) */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Attendance Starts From</label>
+                <DatePicker
+                  value={formData.attendanceStartDate}
+                  themeColor={themeConfig?.color || 'teal'}
+                  onChange={(v) => setFormData((prev) => ({ ...prev, attendanceStartDate: v || '' }))}
+                  idPrefix="student-attendance-start"
+                  placeholder="Same as admission date"
+                  allowClear
+                  className="w-full"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Optional. Attendance is counted from this day (never before the school's attendance start date)
+                </p>
+              </div>
+
               {/* Class */}
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Class *</label>
@@ -786,13 +815,21 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 <select
                   value={formData.familyId || ''}
                   onChange={(e) => {
-                    setFormData({ ...formData, familyId: e.target.value });
+                    const fam = families.find((f) => f.id === e.target.value);
+                    // The family's father National ID is the student's; name/phone only if blank.
+                    setFormData((prev) => ({
+                      ...prev,
+                      familyId: e.target.value,
+                      ...(fam?.fatherNationalId?.trim() ? { fatherNationalId: fam.fatherNationalId.trim() } : {}),
+                      ...(fam && !prev.fatherName.trim() ? { fatherName: fam.headName } : {}),
+                      ...(fam && !prev.fatherPhone.trim() ? { fatherPhone: fam.contactPhone || '' } : {}),
+                    }));
                     setIsAutoPopulatedFamily(false);
                     setMatchedFamilyInfo(null);
                   }}
                   className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold text-slate-900"
                 >
-                  <option value="">No Family (Unlinked)</option>
+                  {!formData.familyId && <option value="">Automatic (by Father National ID)</option>}
                   {families.map((f) => (
                     <option key={f.id} value={f.id}>
                       {f.familyNo} &bull; {f.headName}
@@ -1271,6 +1308,58 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
           </div>
         </div>
       )}
+
+      {/* Father National ID edited to one that no family has */}
+      {cnicChoice && student && (() => {
+        const oldFam = student.familyId ? families.find((f) => f.id === student.familyId) : undefined;
+        const others = oldFam ? (oldFam.memberStudentIds || []).filter((x) => x !== student.id).length : 0;
+        const choose = (scope: 'newFamily' | 'wholeFamily') => {
+          setCnicChoice(false);
+          void handleSubmit({ preventDefault() {} } as React.FormEvent, scope);
+        };
+        return (
+          <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-3 text-xs">
+              <h4 className="text-sm font-bold text-slate-900">No family has this Father National ID</h4>
+              <p className="text-slate-600">
+                <span className="font-mono font-bold text-slate-900">{formData.fatherNationalId.trim()}</span> does not belong to any family yet.
+                {oldFam && <> {student.name} is currently in <strong>{oldFam.familyNo} ({oldFam.headName})</strong>.</>} What should happen?
+              </p>
+              <div className="space-y-2">
+                {oldFam && (
+                  <button
+                    type="button"
+                    onClick={() => choose('wholeFamily')}
+                    className={`w-full text-left p-3 rounded-xl border cursor-pointer transition ${others === 0 ? 'border-teal-500 bg-teal-50' : 'border-slate-200 hover:bg-slate-50'}`}
+                  >
+                    <span className="font-bold text-slate-900 block">Correct the ID for the whole family</span>
+                    <span className="text-slate-500">
+                      Changes {oldFam.familyNo} and {others === 0 ? 'this student' : `all ${others + 1} students in it`} to the new ID. Use this to fix a typo.
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => choose('newFamily')}
+                  className={`w-full text-left p-3 rounded-xl border cursor-pointer transition ${oldFam && others === 0 ? 'border-slate-200 hover:bg-slate-50' : 'border-teal-500 bg-teal-50'}`}
+                >
+                  <span className="font-bold text-slate-900 block">Create a new family and move this student</span>
+                  <span className="text-slate-500">Makes a new family with this ID. {oldFam ? `${oldFam.familyNo} stays as it is.` : ''}</span>
+                </button>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setCnicChoice(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 

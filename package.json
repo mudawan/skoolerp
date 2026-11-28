@@ -10,9 +10,10 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "platform:create-admin": "tsx scripts/create-platform-admin.ts",
+    "test:e2e": "node tests/e2e/scan-flows.e2e.mjs",
     "test:guard": "node tests/guard-confirmed-writes.mjs && node tests/guard-awaited-and-financial.mjs && node tests/guard-platform-isolation.mjs && node tests/guard-bank-statement-ui.mjs && node tests/guard-no-hardcoded-late-fine.mjs",
     "check": "npm run lint && npm run test:guard",
-    "test:bank": "node --import tsx --test tests/bank-statements/adapters.test.ts tests/bank-statements/logic.test.ts tests/bank-statements/integration.test.ts tests/voucher/voucher-pdf.test.ts tests/voucher/undo-carry.test.ts tests/voucher/late-fine.test.ts tests/voucher/reg-order.test.ts tests/voucher/reissue.test.ts tests/permissions/dashboard-financials.test.ts tests/collections/scan-collect.test.ts"
+    "test:bank": "node --import tsx --test tests/bank-statements/adapters.test.ts tests/bank-statements/logic.test.ts tests/bank-statements/integration.test.ts tests/voucher/voucher-pdf.test.ts tests/voucher/undo-carry.test.ts tests/voucher/late-fine.test.ts tests/voucher/reg-order.test.ts tests/voucher/reissue.test.ts tests/voucher/profile-discount.test.ts tests/voucher/write-off.test.ts tests/voucher/flex-label-blank.test.ts tests/voucher/attendance.test.ts tests/permissions/dashboard-financials.test.ts tests/collections/scan-collect.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

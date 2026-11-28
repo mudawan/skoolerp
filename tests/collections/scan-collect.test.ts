@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import jsQR from 'jsqr';
 import { qrModules, qrRuns, readScannedVoucherNo } from '../../src/utils/voucherQr';
 import {
-  checkScannedVoucher, loadScanSettings, saveScanSettings, scanSettingsKey, looksLikeScannerBurst, voucherRemaining, todayISO,
+  precheckScan, loadScanSettings, saveScanSettings, scanSettingsKey, looksLikeScannerBurst, voucherRemaining, bankCameraKey, loadBankCameraPref, saveBankCameraPref, isSettled, rowBaseAmount, todayISO,
 } from '../../src/utils/scanCollect';
 
-const mk = (id: string, no: string, student: string, month: string, net: number, paid: number, status: string): any =>
-  ({ id, voucherNo: no, studentId: student, month, netDue: net, amountPaid: paid, status });
-const unlocked = () => false;
 
 // ---- QR code ---------------------------------------------------------------------------------------
 test('the QR drawn for a voucher number decodes back to exactly that number', () => {
@@ -32,35 +29,23 @@ test('scanner noise around a code is removed', () => {
   assert.equal(readScannedVoucherNo('\u0002vch-1-2\u0003'), 'vch-1-2');
 });
 
-// ---- Which scans may enter the list ----------------------------------------------------------------
-const list = [
-  mk('a', 'vch-A', 's1', '2026-11', 3000, 0, 'Issued'),
-  mk('b', 'vch-B', 's2', '2026-11', 3000, 1000, 'Partial'),
-  mk('c', 'vch-C', 's3', '2026-11', 3000, 3000, 'Paid'),
-  mk('d', 'vch-D', 's4', '2026-11', 3000, 0, 'Reversed'),
-  mk('e', 'vch-E', 's5', '2026-10', 3000, 0, 'Carried'),
-  mk('f', 'vch-F', 's6', '2026-10', 3000, 0, 'Issued'),
-  mk('g', 'vch-G', 's6', '2026-11', 3500, 0, 'Issued'),
-];
-const chk = (code: string, inList: string[] = [], locked: (m: string) => boolean = unlocked) =>
-  checkScannedVoucher(code, list, inList, locked);
-
-test('a good scan is accepted, case and spaces ignored, and shows the remaining balance', () => {
-  const r: any = chk('  VCH-b ');
-  assert.equal(r.ok, true);
-  assert.equal(voucherRemaining(r.voucher), 2000);
+// ---- What the screen itself checks (everything else is the server's call) ---------------------------
+test('the screen only checks for an empty scan and a voucher already in the list', () => {
+  const inList = [{ voucherNo: 'VCH-A' }];
+  assert.deepEqual(precheckScan('  vch-b \r\n', inList), { ok: true, code: 'vch-b' });
+  assert.match((precheckScan('vch-a', inList) as any).reason, /already in the list/);
+  assert.match((precheckScan('   ', inList) as any).reason, /Empty/);
 });
 
-test('refused scans give a reason and add nothing', () => {
-  const why = (code: string, inList: string[] = [], locked?: (m: string) => boolean) => (chk(code, inList, locked) as any).reason as string;
-  assert.match(why('nope'), /No voucher/);
-  assert.match(why('vch-A', ['a']), /already in the list/);
-  assert.match(why('vch-C'), /already paid/);
-  assert.match(why('vch-D'), /reversed/);
-  assert.match(why('vch-E'), /carried forward/);
-  assert.match(why('vch-F'), /latest voucher/);
-  assert.match(why('vch-A', [], (m) => m === '2026-11'), /closed/);
-  assert.match(why('   '), /Empty/);
+test('an already-paid voucher needs a typed amount; an open one collects its balance', () => {
+  const paid = { netDue: 3000, amountPaid: 3000 };
+  const open = { netDue: 3000, amountPaid: 1000 };
+  assert.equal(isSettled(paid), true);
+  assert.equal(rowBaseAmount(paid, ''), 0);
+  assert.equal(rowBaseAmount(paid, '1500'), 1500);
+  assert.equal(isSettled(open), false);
+  assert.equal(voucherRemaining(open), 2000);
+  assert.equal(rowBaseAmount(open, '999'), 2000); // a typed amount is ignored while a balance remains
 });
 
 // ---- Remembered date and mode ----------------------------------------------------------------------
@@ -185,4 +170,64 @@ test('each scanned voucher keeps its own date and payment mode in one batch', { 
     [`${I}-va`, '2026-11-05', 'SchoolCashier'],
     [`${I}-vb`, '2026-11-08', 'BankDeposit'],
   ]);
+});
+
+test('a second (duplicate) payment on a paid voucher is accepted by the server', { skip }, async () => {
+  await pool.query(`UPDATE vouchers SET amount_paid=net_due, status='Paid' WHERE id=$1`, [`${I}-va`]);
+  const res = await receivePayments(I, {
+    date: '2026-11-08',
+    payments: [{ voucherId: `${I}-va`, amount: 500, paymentMode: 'SchoolCashier', date: '2026-11-08' }],
+  });
+  assert.equal(res.collection.totalAmount, 500);
+});
+
+test('the bank scan popup remembers whether the camera was in use', () => {
+  const mem: Record<string, string> = {};
+  const storage = { getItem: (k: string) => (k in mem ? mem[k] : null), setItem: (k: string, v: string) => void (mem[k] = v) };
+  const k = bankCameraKey('inst-1');
+  assert.equal(loadBankCameraPref(storage, k), false); // never used: off
+  saveBankCameraPref(storage, k, true);
+  assert.equal(loadBankCameraPref(storage, k), true);
+  assert.equal(loadBankCameraPref(storage, bankCameraKey('inst-2')), false); // per school
+  saveBankCameraPref(storage, k, false);
+  assert.equal(loadBankCameraPref(storage, k), false);
+  assert.equal(loadBankCameraPref(undefined, k), false); // storage unavailable
+});
+
+test('the shared server lookup applies one set of voucher rules', { skip }, async () => {
+  const { resolveScannedVoucher } = await import('../../server/voucher-scan');
+  const ins = (id: string, no: string, student: string, month: string, status: string, net = 3000, paid = 0, inst = I) =>
+    pool.query(`INSERT INTO vouchers (id, institution_id, voucher_no, student_id, month, net_due, amount_paid, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, inst, no, student, month, net, paid, status]);
+  const stu = (id: string, inst = I) =>
+    pool.query(`INSERT INTO students (id, institution_id, name, reg_no, father_name, class_id, status) VALUES ($1,$2,$1,$1,'F',$3,'Active')`, [id, inst, `${inst}-c`]);
+  for (const x of ['r1', 'r2', 'r3', 'r4', 'r5']) await stu(`${I}-${x}`);
+  await pool.query(`INSERT INTO institutions (id, name, code) VALUES ('inst-other','Other','OTHER1') ON CONFLICT DO NOTHING`);
+  await pool.query(`INSERT INTO classes (id, institution_id, name) VALUES ('inst-other-c','inst-other','C') ON CONFLICT DO NOTHING`);
+  await stu('other-s', 'inst-other');
+  await ins('rv1', 'RES-1', `${I}-r1`, '2026-11', 'Issued');
+  await ins('rv2', 'RES-2', `${I}-r2`, '2026-11', 'Reversed');
+  await ins('rv3', 'RES-3', `${I}-r3`, '2026-10', 'Carried');
+  await ins('rv4a', 'RES-4a', `${I}-r4`, '2026-10', 'Issued');
+  await ins('rv4b', 'RES-4b', `${I}-r4`, '2026-11', 'Issued');
+  await ins('rv5', 'RES-5', `${I}-r5`, '2026-11', 'Paid', 3000, 3000);
+  await ins('rvo', 'RES-OTHER', 'other-s', '2026-11', 'Issued', 3000, 0, 'inst-other');
+
+  const ok: any = await resolveScannedVoucher(pool, I, '  res-1\r\n');
+  assert.equal(ok.ok, true);
+  assert.deepEqual([ok.voucher.voucherNo, ok.voucher.studentName, ok.voucher.className, ok.voucher.month, ok.voucher.netDue, ok.voucher.amountPaid],
+    ['RES-1', `${I}-r1`, 'C', '2026-11', 3000, 0]);
+  const why = async (c: string) => ((await resolveScannedVoucher(pool, I, c)) as any).reason as string;
+  assert.match(await why(''), /Empty/);
+  assert.match(await why('NOPE'), /No voucher/);
+  assert.match(await why('RES-OTHER'), /No voucher/); // another school's voucher is invisible
+  assert.match(await why('RES-2'), /reversed/);
+  assert.match(await why('RES-3'), /carried forward/);
+  assert.match(await why('RES-4a'), /latest voucher/);
+  assert.equal(((await resolveScannedVoucher(pool, I, 'RES-4b')) as any).ok, true);
+  assert.equal(((await resolveScannedVoucher(pool, I, 'RES-5')) as any).ok, true, 'an already-paid voucher is allowed');
+
+  await pool.query(`INSERT INTO locked_months (institution_id, month, locked_by, locked_by_name) VALUES ($1,'2026-11','t','t') ON CONFLICT DO NOTHING`, [I]);
+  assert.match(await why('RES-1'), /locked/);
+  await pool.query(`DELETE FROM locked_months WHERE institution_id=$1`, [I]);
+  await pool.query(`DELETE FROM institutions WHERE id='inst-other'`);
 });

@@ -9,6 +9,7 @@ export type PermissionCategory =
   | 'collections'
   | 'defaulters'
   | 'transport'
+  | 'attendance'
   | 'reports'
   | 'settings'
   | 'users'
@@ -120,6 +121,8 @@ export interface Student {
   regNo: string;
   name: string;
   admissionDate?: string; // 1. Date of Admission (required in form)
+  /** First day this student's attendance counts (a later joiner). Empty: the admission date applies. Never earlier than the school's attendance start date. */
+  attendanceStartDate?: string;
   firstBillingMonth?: string; // 1. First Fee Billing Month (YYYY-MM) - Voucher generation starts from this month
   classId: string; // 1. Class
   monthlyDiscount: number; // 1. Discount in Fee (required)
@@ -249,8 +252,41 @@ export interface FeeVoucher {
   voucherType?: 'Monthly' | 'Admission'; // 'Admission' = one-time pre-billing-start voucher
   carryForwardMonth?: string;
   carriedLateFine?: number; // Late fine amount applied at carry forward to be charged in targetMonth
+  /** Set while this voucher's outstanding balance is written off (see VoucherWriteOff); cleared if the write-off is reversed. */
+  writeOffId?: string;
   notes?: string;
   createdDate: string;
+}
+
+/** One voucher absorbed by a write-off, with the state to restore if the write-off is reversed. */
+export interface VoucherWriteOffSource {
+  voucherId: string;
+  voucherNo: string;
+  month: string;
+  /** Outstanding balance on this voucher that was written off. */
+  amount: number;
+  prevStatus: VoucherStatus;
+  prevCarryForwardMonth: string | null;
+  prevCarriedLateFine: number | null;
+}
+
+/** A student's running outstanding balance written off in one action. Reversible while no later voucher exists. */
+export interface VoucherWriteOff {
+  id: string;
+  writeOffNo: string; // WO2026-000001
+  studentId: string;
+  month: string; // YYYY-MM the write-off was made in
+  date: string; // YYYY-MM-DD
+  amount: number;
+  reason: string;
+  sources: VoucherWriteOffSource[];
+  createdBy?: string;
+  createdByName?: string;
+  createdAt?: string;
+  reversedAt?: string;
+  reversedBy?: string;
+  reversedByName?: string;
+  reversalReason?: string;
 }
 
 import type { PaymentMode } from './utils/paymentMode';
@@ -279,6 +315,8 @@ export interface FeeCollection {
   transactionCount: number;
   notes?: string;
   isBulkImport?: boolean;
+  /** 'bank' = posted from a bank statement (shown as Bank Statement, not Bulk CSV Import). */
+  source?: 'bank';
 }
 
 export interface InstituteProfile {
@@ -330,6 +368,13 @@ export type ActiveTab =
   | 'vouchers'
   | 'collections'
   | 'bankStatements'
+  | 'attendance'
+  | 'attendanceDay'
+  | 'attendanceRegister'
+  | 'attendanceAbsentees'
+  | 'attendanceTrends'
+  | 'attendanceStatement'
+  | 'attendanceCalendar'
   | 'defaulters'
   | 'monthEnd'
   | 'voucherLayout'
@@ -403,6 +448,11 @@ export type AuditActionType =
   | 'voucher_edit'
   | 'voucher_deletion'
   | 'carry_forward'
+  | 'write_off'
+  | 'attendance_saved'
+  | 'attendance_cleared'
+  | 'holiday_changed'
+  | 'write_off_reversal'
   | 'month_closure'
   | 'student_discount'
   | 'student_creation'
@@ -424,7 +474,7 @@ export interface AuditLogEntry {
   actionType: AuditActionType;
   actionTitle: string;
   description: string;
-  module: 'Collections' | 'Vouchers' | 'Defaulters' | 'Students' | 'Settings' | 'Security' | 'System';
+  module: 'Collections' | 'Vouchers' | 'Defaulters' | 'Students' | 'Attendance' | 'Settings' | 'Security' | 'System';
   targetId?: string; // Voucher No, Collection No, Student RegNo, User ID, etc.
   targetLabel?: string; // Student Name / Voucher / Batch / etc.
   month?: string; // YYYY-MM

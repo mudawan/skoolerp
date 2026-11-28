@@ -5,13 +5,13 @@ import { useApp } from '../context/AppContext';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { FeeCollection, FeeVoucher, PaymentTransaction, VoucherItem, PaymentReceiptData } from '../types';
 import { formatCurrency, formatMonthName, getEffectiveMultiple, roundUpToMultiple, getCurrencyCode } from '../utils/feeMath';
+import { CollectPaymentModal } from './vouchers/CollectPaymentModal';
+import { useCollectPayment } from '../hooks/useCollectPayment';
 import { normalizePaymentMode, paymentModeText, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode } from '../utils/paymentMode';
 import { parseCsvLine, detectCsvDelimiter, downloadCsv } from '../utils/csv';
 import { mapCsvHeader, COLLECTION_CSV, CSV_REG_NO, CSV_STUDENT_NAME, CSV_CLASS, CSV_VOUCHER_NO, CSV_FEE_MONTH, CSV_PAYMENT_MODE, CSV_REFERENCE_NO } from '../utils/csvHeaders';
 import { StudentAvatar } from './StudentAvatar';
 import { ConfirmModal } from './ConfirmModal';
-import { DatePicker } from './DatePicker';
-import { VoucherParticularsEditor } from './VoucherParticularsEditor';
 import { PaymentReceiptModal } from './PaymentReceiptModal';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
 import {
@@ -43,7 +43,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { NumericInput } from './NumericInput';
 import { ScanCollectModal } from './collections/ScanCollectModal';
 
 export const CollectionsView: React.FC = () => {
@@ -56,8 +55,6 @@ export const CollectionsView: React.FC = () => {
     vouchers,
     students,
     classes,
-    collectVoucherPayment,
-    updateVoucherParticulars,
     bulkCsvCollection,
     deleteCollection,
     financialSaving,
@@ -88,7 +85,10 @@ export const CollectionsView: React.FC = () => {
   const [receiptInitialIndex, setReceiptInitialIndex] = useState<number>(0);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
 
-  // Sorting state - newest payment first by default. Sr# is the chronological number (1 = oldest), so it stays stable under any sort.
+  const collectionTypeLabel = (c: { source?: string; isBulkImport?: boolean }) =>
+    c.source === 'bank' ? 'Bank Statement' : c.isBulkImport ? 'Bulk CSV Import' : 'Direct Collection';
+
+  // Sorting state - highest collection number (COL<year>-<serial>) first by default. Sr# is the chronological number (1 = oldest), so it stays stable under any sort.
   type SortField = 'sr' | 'date' | 'type' | 'transactions' | 'totalAmount';
   type SortDirection = 'asc' | 'desc';
   const [sortField, setSortField] = useState<SortField>('sr');
@@ -115,20 +115,14 @@ export const CollectionsView: React.FC = () => {
   };
 
   // Direct Collection Modal State
-  const [showDirectModal, setShowDirectModal] = useState(false);
+  // Record Fee Collection modal (shared with Vouchers, Defaulters and the student ledger)
+  const collect = useCollectPayment();
   const [isChangingVoucher, setIsChangingVoucher] = useState(false);
   const [directSearch, setDirectSearch] = useState('');
-  const [selectedVoucherId, setSelectedVoucherId] = useState('');
   const [isVoucherPickerOpen, setIsVoucherPickerOpen] = useState(false);
   const [highlightedVoucherIndex, setHighlightedVoucherIndex] = useState(0);
   const voucherPickerContainerRef = useRef<HTMLDivElement>(null);
   const voucherInputRef = useRef<HTMLInputElement>(null);
-  const [directAmount, setDirectAmount] = useState<number | string>('');
-  const [directMode, setDirectMode] = useState<PaymentMode>(DEFAULT_PAYMENT_MODE);
-  const [directRef, setDirectRef] = useState('');
-  const [directDate, setDirectDate] = useState(new Date().toISOString().split('T')[0]);
-  const [directNotes, setDirectNotes] = useState('');
-  const [directItems, setDirectItems] = useState<VoucherItem[]>([]);
 
   // Click outside to close voucher picker dropdown
   useEffect(() => {
@@ -199,34 +193,43 @@ export const CollectionsView: React.FC = () => {
   );
 
   useEscapeKey(() => {
-    if (isVoucherPickerOpen) {
-      setIsVoucherPickerOpen(false);
-      return;
-    }
-    if (showDirectModal) {
-      setShowDirectModal(false);
-    } else if (showBulkModal) {
-      setShowBulkModal(false);
-    }
-  }, isVoucherPickerOpen || showDirectModal || showBulkModal);
+    if (showBulkModal) setShowBulkModal(false);
+  }, showBulkModal);
 
   // Filtered & Sorted Collections (newest first by default)
   const sortedCollections = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    // Reg # of every student paid in each session, so a session is found by any of its students' Reg #.
+    const regNosByCollection = new Map<string, string[]>();
+    if (term) {
+      const regById = new Map(students.map((st) => [st.id, (st.regNo || '').toLowerCase()]));
+      for (const t of transactions) {
+        const reg = regById.get(t.studentId);
+        if (!reg || !t.collectionId) continue;
+        const list = regNosByCollection.get(t.collectionId);
+        if (list) list.push(reg);
+        else regNosByCollection.set(t.collectionId, [reg]);
+      }
+    }
     const filtered = collections.filter(
       (c) =>
         c.collectionNo.toLowerCase().includes(searchTerm.toLowerCase()) ||
         c.date.includes(searchTerm) ||
-        (c.notes && c.notes.toLowerCase().includes(searchTerm.toLowerCase()))
+        (c.notes && c.notes.toLowerCase().includes(searchTerm.toLowerCase())) ||
+        (term !== '' && (regNosByCollection.get(c.id) || []).some((reg) => reg.includes(term)))
     );
 
     return [...filtered].sort((a, b) => {
       let comparison = 0;
-      if (sortField === 'sr' || sortField === 'date') {
+      if (sortField === 'sr') {
+        // Collection number (COL<year>-<serial>): numeric-aware so COL2026-1000 follows COL2026-0999.
+        comparison = a.collectionNo.localeCompare(b.collectionNo, undefined, { numeric: true });
+      } else if (sortField === 'date') {
         const dateDiff = a.date.localeCompare(b.date);
-        comparison = dateDiff !== 0 ? dateDiff : a.collectionNo.localeCompare(b.collectionNo);
+        comparison = dateDiff !== 0 ? dateDiff : a.collectionNo.localeCompare(b.collectionNo, undefined, { numeric: true });
       } else if (sortField === 'type') {
-        const typeA = a.isBulkImport ? 'Bulk CSV Import' : 'Direct Collection';
-        const typeB = b.isBulkImport ? 'Bulk CSV Import' : 'Direct Collection';
+        const typeA = collectionTypeLabel(a);
+        const typeB = collectionTypeLabel(b);
         comparison = typeA.localeCompare(typeB);
       } else if (sortField === 'transactions') {
         comparison = a.transactionCount - b.transactionCount;
@@ -236,7 +239,7 @@ export const CollectionsView: React.FC = () => {
 
       return sortDirection === 'asc' ? comparison : -comparison;
     });
-  }, [collections, searchTerm, sortField, sortDirection]);
+  }, [collections, searchTerm, sortField, sortDirection, students, transactions]);
 
   // Chronological number of each collection (1 = oldest), independent of the current sort
   const srByCollectionId = useMemo(() => {
@@ -278,68 +281,22 @@ export const CollectionsView: React.FC = () => {
     return Array.from(studentLatestMap.values());
   }, [vouchers]);
 
-  const selectedVoucher = vouchers.find((v) => v.id === selectedVoucherId);
-  const selectedStudent = selectedVoucher ? students.find((s) => s.id === selectedVoucher.studentId) : undefined;
-  const selectedClass = selectedVoucher ? classes.find((c) => c.id === selectedVoucher.classId) : undefined;
+  const selectedVoucher = collect.voucher;
+  const selectedVoucherId = collect.voucher?.id ?? '';
 
-  // Dynamic calculations based on edited line items
-  const dynamicNetDue = useMemo(() => {
-    if (directItems.length > 0) {
-      return roundUpToMultiple(
-        directItems.reduce((sum, p) => sum + (Number(p.amount) || 0), 0),
-        getEffectiveMultiple(roundingEnabled, roundingMultiple, selectedVoucher?.roundingMultiple)
-      );
-    }
-    return selectedVoucher ? selectedVoucher.netDue : 0;
-  }, [directItems, selectedVoucher, roundingEnabled, roundingMultiple]);
-
-  const dynamicRemaining = useMemo(() => {
-    if (!selectedVoucher) return 0;
-    return Math.max(0, dynamicNetDue - selectedVoucher.amountPaid);
-  }, [dynamicNetDue, selectedVoucher]);
-
-  const selectedRemaining = dynamicRemaining;
-
-  // Open Direct Collection Modal
   const handleOpenDirectCollection = (preSelectedVoucher?: FeeVoucher) => {
-    if (preSelectedVoucher) {
-      setSelectedVoucherId(preSelectedVoucher.id);
-      setDirectItems(preSelectedVoucher.particulars.map((p) => ({ ...p })));
-      const remaining = Math.max(0, preSelectedVoucher.netDue - preSelectedVoucher.amountPaid);
-      setDirectAmount(remaining);
-      setIsChangingVoucher(false);
-      setIsVoucherPickerOpen(false);
-    } else {
-      setSelectedVoucherId('');
-      setDirectItems([]);
-      setDirectAmount('');
-      setIsChangingVoucher(true);
-      setIsVoucherPickerOpen(false);
-    }
-
+    collect.open(preSelectedVoucher ?? null);
+    setIsChangingVoucher(!preSelectedVoucher);
+    setIsVoucherPickerOpen(false);
     setDirectSearch('');
     setHighlightedVoucherIndex(0);
-    setDirectMode(DEFAULT_PAYMENT_MODE);
-    setDirectRef('');
-    setDirectDate(new Date().toISOString().split('T')[0]);
-    setDirectNotes('');
-    setShowDirectModal(true);
   };
 
   const handleSelectVoucher = (vId: string) => {
-    setSelectedVoucherId(vId);
     setIsChangingVoucher(false);
     setIsVoucherPickerOpen(false);
     setDirectSearch('');
-    const v = vouchers.find((item) => item.id === vId);
-    if (v) {
-      setDirectItems(v.particulars.map((p) => ({ ...p })));
-      const remaining = Math.max(0, v.netDue - v.amountPaid);
-      setDirectAmount(remaining);
-    } else {
-      setDirectItems([]);
-      setDirectAmount('');
-    }
+    collect.select(vouchers.find((item) => item.id === vId) ?? null);
   };
 
   const handlePickerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -362,22 +319,14 @@ export const CollectionsView: React.FC = () => {
       );
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      // A held-down Enter must not pick a voucher and then keep going.
+      if (e.repeat) return;
       if (searchedVouchers[highlightedVoucherIndex]) {
         handleSelectVoucher(searchedVouchers[highlightedVoucherIndex].id);
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       setIsVoucherPickerOpen(false);
-    }
-  };
-
-  const handleSaveLineItemsOnly = async () => {
-    if (!selectedVoucher) return;
-    const res = await updateVoucherParticulars(selectedVoucher.id, directItems);
-    if (res.success) {
-      showToast('Voucher line items and totals updated successfully!', 'success');
-    } else {
-      showToast(res.error || 'Failed to update voucher particulars', 'error');
     }
   };
 
@@ -435,42 +384,6 @@ export const CollectionsView: React.FC = () => {
     setReceiptModalData(receipts);
     setReceiptInitialIndex(initialIdx);
     setShowReceiptModal(true);
-  };
-
-  const handleSaveDirectPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (financialSaving) return;
-    if (!selectedVoucher) {
-      showToast('Please select a valid fee voucher.', 'error');
-      return;
-    }
-
-    const numAmount = Number(directAmount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      showToast('Collection amount must be a positive number greater than zero.', 'error');
-      return;
-    }
-
-    const res = await collectVoucherPayment(
-      selectedVoucher.id,
-      numAmount,
-      directMode,
-      directRef.trim() || undefined,
-      directNotes.trim() || undefined,
-      directDate,
-      directItems
-    );
-
-    if (res.success && res.transaction) {
-      showToast(
-        `Recorded ${formatCurrency(numAmount)} payment for ${selectedVoucher.voucherNo} (${selectedStudent?.name || 'Student'}).`,
-        'success'
-      );
-      setShowDirectModal(false);
-      // The receipt no longer opens automatically; the operator opens it from the receipt button.
-    } else {
-      showToast(res.error || 'Failed to record fee collection', 'error');
-    }
   };
 
   // Bulk CSV Parsing & File Upload (Matched by Student Reg #)
@@ -801,7 +714,7 @@ export const CollectionsView: React.FC = () => {
         rows.push([
           `"${col.collectionNo}"`,
           `"${col.date}"`,
-          `"${col.isBulkImport ? 'Bulk CSV Import' : 'Direct Collection'}"`,
+          `"${collectionTypeLabel(col)}"`,
           '""',
           '""',
           '""',
@@ -826,7 +739,7 @@ export const CollectionsView: React.FC = () => {
           rows.push([
             `"${col.collectionNo}"`,
             `"${col.date}"`,
-            `"${col.isBulkImport ? 'Bulk CSV Import' : 'Direct Collection'}"`,
+            `"${collectionTypeLabel(col)}"`,
             `"${t.txnNo}"`,
             `"${t.date}"`,
             `"${vch?.voucherNo || ''}"`,
@@ -914,7 +827,16 @@ export const CollectionsView: React.FC = () => {
       setCollectionToDelete(null);
       return;
     }
-    showToast(`Collection session ${collectionToDelete.collectionNo} deleted.`, 'success');
+    const returned = res.bankCreditsReturned || 0;
+    if (returned > 0) {
+      showToast(
+        `Collection session ${collectionToDelete.collectionNo} deleted. ${returned === 1 ? 'The bank credit was' : `${returned} bank credits were`} returned to Unallocated in Bank Statements; allocate ${returned === 1 ? 'it' : 'them'} again there.`,
+        'success',
+        10000
+      );
+    } else {
+      showToast(`Collection session ${collectionToDelete.collectionNo} deleted.`, 'success');
+    }
     setCollectionToDelete(null);
   };
 
@@ -940,547 +862,8 @@ export const CollectionsView: React.FC = () => {
     });
   }, [availableVouchers, directSearch, students, classes]);
 
-  return (
-    <div className="space-y-6 relative">
-      {/* Top Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Receipt className="w-6 h-6 text-teal-600" />
-            Fee Collections & Payment Ledger
-          </h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Record direct fee payments, enter partial/remaining balances, and bulk import bank collection CSVs for {formatMonthName(activeMonth)}.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          {/* View Mode Toggle */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
-            <button
-              onClick={() => setViewMode('grid')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
-                viewMode === 'grid'
-                  ? 'bg-white text-teal-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="Grid View"
-            >
-              <LayoutGrid className="w-4 h-4" />
-              <span>Grid</span>
-            </button>
-            <button
-              onClick={() => setViewMode('list')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
-                viewMode === 'list'
-                  ? 'bg-white text-teal-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="List View"
-            >
-              <List className="w-4 h-4" />
-              <span>List</span>
-            </button>
-          </div>
-
-          {/* Export CSV & Copy Toolbar */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              id="btn-collections-export-csv"
-              onClick={handleExportCsv}
-              disabled={sortedCollections.length === 0}
-              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3.5 py-2 rounded-xl text-xs border border-slate-200 shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-100"
-              title={sortedCollections.length === 0 ? 'No collection records to export' : 'Download Fee Collections & Payment Ledger as CSV'}
-            >
-              <Download className="w-4 h-4 text-slate-600" />
-              <span>Export CSV</span>
-            </button>
-            <button
-              type="button"
-              id="btn-collections-copy-csv"
-              onClick={handleCopyCsvToClipboard}
-              disabled={sortedCollections.length === 0}
-              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3.5 py-2 rounded-xl text-xs border border-slate-200 shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-100"
-              title={sortedCollections.length === 0 ? 'No collection records to copy' : 'Copy Collections & Payment Ledger CSV data to clipboard'}
-            >
-              {copiedCsv ? (
-                <>
-                  <Check className="w-4 h-4 text-emerald-600" />
-                  <span className="text-emerald-700">Copied!</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4 text-slate-600" />
-                  <span>Copy</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {hasPermission('fees.collect') && (
-            <div className="flex items-start gap-2.5">
-              <button
-                type="button"
-                id="btn-record-payment"
-                onClick={() => handleOpenDirectCollection()}
-                className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Record Payment
-              </button>
-              <button
-                type="button"
-                id="btn-scan-collect"
-                onClick={() => setShowScanCollect(true)}
-                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
-                title="Scan voucher QR codes and record payments in bulk"
-              >
-                <QrCode className="w-4 h-4" />
-                Scan &amp; Collect
-              </button>
-              <button
-                type="button"
-                id="btn-bulk-csv-import"
-                onClick={() => setShowBulkModal(true)}
-                className="flex items-center gap-2 bg-teal-600 hover:bg-teal-700 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
-                title="Bulk import fee collections from CSV"
-              >
-                <Upload className="w-4 h-4" />
-                Bulk CSV Import
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Search & Stats Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search collections by session #, date, notes..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-          />
-        </div>
-        <div className="flex items-center gap-4 text-slate-500 font-medium">
-          <div>
-            Showing <span className="font-bold text-slate-800">{sortedCollections.length}</span> of{' '}
-            <span className="font-bold text-slate-800">{collections.length}</span> session(s)
-          </div>
-          <div className="h-4 w-px bg-slate-200" />
-          <div className="text-emerald-700 font-bold">
-            Total: {formatCurrency(sortedCollections.reduce((sum, c) => sum + c.totalAmount, 0))}
-          </div>
-          {historyFrom && historyFrom > '0000-01' && (
-            <button
-              type="button"
-              onClick={() => void ensureHistoryLoaded('0000-01')}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-600 cursor-pointer"
-              title="Closed months are loaded on demand"
-            >
-              Load older sessions
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Collections Grid View */}
-      {viewMode === 'grid' && (
-        <div className="space-y-4">
-          {sortedCollections.length > 0 ? (
-            sortedCollections.map((col) => {
-              const colTxns = transactions.filter((t) => t.collectionId === col.id);
-
-              return (
-                <div
-                  key={col.id}
-                  style={{
-                    background: `linear-gradient(160deg, ${preset.lightBg}40 0%, #ffffff 35%, #ffffff 100%)`,
-                  }}
-                  className="rounded-2xl border border-slate-200/80 hover:border-slate-300 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 overflow-hidden"
-                >
-                  {/* Theme Accent Bar */}
-                  <div
-                    className="h-1.5 w-full"
-                    style={{
-                      background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)`,
-                    }}
-                  />
-
-                  <div className="p-5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                      <div className="flex items-center gap-3">
-                        <div
-                          className="w-10 h-10 rounded-xl border flex items-center justify-center font-bold shadow-2xs"
-                          style={{
-                            backgroundColor: preset.lightBg,
-                            borderColor: preset.lightBorder,
-                            color: preset.primaryColor,
-                          }}
-                        >
-                          <Receipt className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-bold text-slate-900 text-base">{col.collectionNo}</h3>
-                            {col.isBulkImport ? (
-                              <span className="text-[10px] font-bold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
-                                Bulk CSV Import
-                              </span>
-                            ) : (
-                              <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
-                                Direct Collection
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-500 font-mono">
-                            Date: {col.date} &bull; {col.transactionCount} Transaction(s)
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        <span className="text-lg font-bold text-emerald-600">
-                          {formatCurrency(col.totalAmount)}
-                        </span>
-                        {colTxns.length > 1 ? (
-                          <button
-                            onClick={() => handleOpenCollectionReceipts(col)}
-                            title={`View & print all ${colTxns.length} payment receipts in batch`}
-                            className="px-2.5 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 hover:text-teal-800 border border-teal-200 rounded-lg transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                          >
-                            <Receipt className="w-3.5 h-3.5" />
-                            <span>Batch Receipts ({colTxns.length})</span>
-                          </button>
-                        ) : colTxns.length === 1 ? (
-                          <button
-                            onClick={() => handleOpenCollectionReceipts(col)}
-                            title="Print Payment Receipt Slip"
-                            className="px-2.5 py-1 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 hover:text-teal-800 border border-teal-200 rounded-lg transition flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Receipt className="w-3.5 h-3.5" />
-                            <span>Receipt</span>
-                          </button>
-                        ) : null}
-                        {hasPermission('fees.delete') && (
-                          <button
-                            onClick={() => handleDeleteSession(col)}
-                            title="Delete Collection Session"
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                  {/* Sub Transactions List (Collapsible) */}
-                  <div className="space-y-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => toggleCollectionCollapse(col.id)}
-                      className="w-full flex items-center justify-between text-left py-1 group cursor-pointer select-none rounded-lg hover:bg-slate-50/80 px-1 -mx-1 transition"
-                      title={expandedCollections[col.id] ? 'Hide itemized transactions' : 'Show itemized transactions'}
-                    >
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-[11px] font-bold text-slate-600 group-hover:text-slate-900 uppercase tracking-wider transition">
-                          Itemized Voucher Payment Transactions:
-                        </h4>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                          {colTxns.length}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 group-hover:text-teal-700 transition">
-                        <span>{expandedCollections[col.id] ? 'Hide' : 'Show'}</span>
-                        {expandedCollections[col.id] ? (
-                          <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-600 transition" />
-                        ) : (
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-600 transition" />
-                        )}
-                      </div>
-                    </button>
-
-                    {expandedCollections[col.id] && (
-                      <div className="divide-y divide-slate-100 bg-slate-50/70 rounded-xl border border-slate-100 text-xs overflow-hidden transition-all duration-200">
-                        {colTxns.map((t) => {
-                          const vch = vouchers.find((v) => v.id === t.voucherId);
-                          const stu = students.find((s) => s.id === t.studentId);
-
-                          return (
-                            <div key={t.id} className="p-2.5 flex items-center justify-between">
-                              <div className="flex items-center gap-2.5">
-                                <span className="font-mono font-bold text-slate-800 text-[11px]">
-                                  {t.txnNo}
-                                </span>
-                                <StudentAvatar photoUrl={stu?.photoUrl} name={stu?.name || 'Student'} size="xs" />
-                                <span className="font-bold text-slate-900">{stu?.name}</span>
-                                <span className="text-slate-400 text-[11px] font-mono">
-                                  ({vch?.voucherNo})
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-3">
-                                <span className="text-[11px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-medium">
-                                  {paymentModeText(t.paymentMode)} {t.referenceNo ? `(${t.referenceNo})` : ''}
-                                </span>
-                                <span className="font-bold text-emerald-700">
-                                  {formatCurrency(t.amount)}
-                                </span>
-                                <button
-                                  onClick={() => handleOpenCollectionReceipts(col, t.id)}
-                                  title={`View & print payment receipt for ${stu?.name || 'student'}`}
-                                  className="px-2 py-0.5 text-[11px] font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 hover:text-teal-800 border border-teal-200 rounded flex items-center gap-1 transition cursor-pointer"
-                                >
-                                  <Printer className="w-3 h-3" />
-                                  <span>Slip</span>
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })
-          ) : (
-            <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-400 italic">
-              No fee collection sessions recorded yet. Click "Record Payment" to record a collection.
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Collections List Table View */}
-      {viewMode === 'list' && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
-                <tr className="whitespace-nowrap select-none">
-                  <th
-                    onClick={() => handleSort('sr')}
-                    className="p-3.5 w-14 text-center whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
-                    title="Sort by Serial / Chronological Order"
-                  >
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <span>Sr #</span>
-                      {renderSortIndicator('sr')}
-                    </div>
-                  </th>
-                  <th
-                    onClick={() => handleSort('date')}
-                    className="p-3.5 w-28 whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
-                    title="Sort by Date"
-                  >
-                    <div className="inline-flex items-center gap-1">
-                      <span>Date</span>
-                      {renderSortIndicator('date')}
-                    </div>
-                  </th>
-                  <th
-                    onClick={() => handleSort('type')}
-                    className="p-3.5 w-32 whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
-                    title="Sort by Type / Source"
-                  >
-                    <div className="inline-flex items-center gap-1">
-                      <span>Type / Source</span>
-                      {renderSortIndicator('type')}
-                    </div>
-                  </th>
-                  <th
-                    onClick={() => handleSort('transactions')}
-                    className="p-3.5 w-24 text-center whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
-                    title="Sort by Number of Transactions"
-                  >
-                    <div className="inline-flex items-center justify-center gap-1">
-                      <span>Transactions</span>
-                      {renderSortIndicator('transactions')}
-                    </div>
-                  </th>
-                  <th className="p-3.5 whitespace-nowrap">Voucher & Student Summary</th>
-                  <th
-                    onClick={() => handleSort('totalAmount')}
-                    className="p-3.5 w-32 text-right whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
-                    title="Sort by Total Amount Collected"
-                  >
-                    <div className="inline-flex items-center justify-end gap-1">
-                      <span>Total Collected</span>
-                      {renderSortIndicator('totalAmount')}
-                    </div>
-                  </th>
-                  <th className="p-3.5 text-right w-24 whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sortedCollections.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={7}
-                      className="p-8 text-center text-slate-400 italic"
-                    >
-                      No fee collection sessions match your search.
-                    </td>
-                  </tr>
-                ) : (
-                  sortedCollections.map((col) => {
-                    const colTxns = transactions.filter((t) => t.collectionId === col.id);
-
-                    return (
-                      <tr key={col.id} className="hover:bg-slate-50/80 transition">
-                        <td className="p-3.5 text-center font-bold text-slate-500 font-mono whitespace-nowrap">
-                          {srByCollectionId.get(col.id)}
-                        </td>
-                        <td className="p-3.5 text-slate-600 whitespace-nowrap font-mono">
-                          {col.date}
-                        </td>
-                        <td className="p-3.5 whitespace-nowrap">
-                          {col.isBulkImport ? (
-                            <span className="inline-flex items-center text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded">
-                              Bulk CSV Import
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded">
-                              Direct Collection
-                            </span>
-                          )}
-                        </td>
-                        <td className="p-3.5 text-center font-bold text-slate-700 whitespace-nowrap">
-                          {col.transactionCount}
-                        </td>
-                        <td className="p-3.5">
-                          <button
-                            type="button"
-                            onClick={() => toggleCollectionCollapse(col.id)}
-                            aria-expanded={!!expandedCollections[col.id]}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-teal-700 transition cursor-pointer select-none"
-                          >
-                            <span>
-                              {expandedCollections[col.id] ? 'Hide' : 'Show'} {colTxns.length} student{colTxns.length === 1 ? '' : 's'}
-                            </span>
-                            {expandedCollections[col.id] ? (
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          {expandedCollections[col.id] && (
-                          <div className="flex flex-wrap items-center gap-1.5 max-w-xl mt-1.5">
-                            {colTxns.map((t) => {
-                              const stu = students.find((s) => s.id === t.studentId);
-                              return (
-                                <button
-                                  key={t.id}
-                                  type="button"
-                                  onClick={() => handleOpenCollectionReceipts(col, t.id)}
-                                  title={`View & print payment receipt for ${stu?.name || 'student'}`}
-                                  className="inline-flex items-center gap-1 bg-slate-100 hover:bg-teal-50 hover:border-teal-300 border border-slate-200 text-slate-700 hover:text-teal-800 text-[10px] font-semibold px-2 py-0.5 rounded whitespace-nowrap transition cursor-pointer"
-                                >
-                                  <StudentAvatar photoUrl={stu?.photoUrl} name={stu?.name || 'Student'} size="xs" />
-                                  <span>{stu?.name || 'Student'}</span>
-                                  <span className="text-emerald-700 font-bold ml-0.5">({formatCurrency(t.amount)})</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                          )}
-                        </td>
-                        <td className="p-3.5 text-right font-mono font-bold text-sm text-emerald-700 whitespace-nowrap">
-                          {formatCurrency(col.totalAmount)}
-                        </td>
-                        <td className="p-3.5 text-right whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {colTxns.length > 1 ? (
-                              <button
-                                onClick={() => handleOpenCollectionReceipts(col)}
-                                title={`View & print all ${colTxns.length} payment receipts in batch`}
-                                className="px-2 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition flex items-center gap-1 cursor-pointer"
-                              >
-                                <Receipt className="w-3.5 h-3.5" />
-                                <span>Receipts ({colTxns.length})</span>
-                              </button>
-                            ) : colTxns.length === 1 ? (
-                              <button
-                                onClick={() => handleOpenCollectionReceipts(col)}
-                                title="Print Payment Receipt"
-                                className="p-1.5 text-teal-600 hover:text-teal-800 hover:bg-teal-50 rounded-lg transition cursor-pointer"
-                              >
-                                <Receipt className="w-4 h-4" />
-                              </button>
-                            ) : null}
-                            {hasPermission('fees.delete') && (
-                              <button
-                                onClick={() => handleDeleteSession(col)}
-                                title="Delete Collection Session"
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Direct Quick Payment / Collection Modal */}
-      {showDirectModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-4xl w-full p-3 sm:p-5 shadow-2xl space-y-3 my-auto animate-in fade-in duration-200 border border-slate-200/80 max-h-[calc(100vh-1.5rem)] sm:max-h-[calc(100vh-2.5rem)] flex flex-col overflow-hidden">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2.5 shrink-0">
-              <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-                <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 shrink-0">
-                  <Coins className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">Record Fee Collection</h3>
-                    {selectedVoucher && (
-                      <>
-                        <span
-                          className={`text-[9px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider ${
-                            selectedVoucher.status === 'Paid'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : selectedVoucher.status === 'Partial'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-rose-100 text-rose-800'
-                          }`}
-                        >
-                          {selectedVoucher.status}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  <p className="text-[10px] sm:text-[11px] text-slate-500 truncate hidden xs:block">
-                    Collect full, remaining, or partial fee payments directly
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDirectModal(false)}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer shrink-0"
-                aria-label="Close modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Header Voucher Ribbon: Search & Select OR Student Summary Card */}
-            {!selectedVoucher || isChangingVoucher ? (
+  // Voucher search shown in the shared collection modal while no voucher is chosen.
+  const voucherPicker = (
               <div
                 ref={voucherPickerContainerRef}
                 className="bg-slate-50/95 rounded-xl p-2.5 sm:p-3 border border-slate-200 space-y-2 shrink-0 relative"
@@ -1513,6 +896,7 @@ export const CollectionsView: React.FC = () => {
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       ref={voucherInputRef}
+                      data-collect-picker
                       type="text"
                       placeholder="Search by student name, Reg #, voucher #, class..."
                       value={directSearch}
@@ -1673,292 +1057,532 @@ export const CollectionsView: React.FC = () => {
                   )}
                 </div>
               </div>
-            ) : (
-              <div className="bg-slate-50/90 rounded-xl p-2.5 sm:px-3 sm:py-2 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 shrink-0">
-                {/* Student Info */}
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <StudentAvatar
-                    photoUrl={selectedStudent?.photoUrl}
-                    name={selectedStudent?.name || 'Student'}
-                    size="sm"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
-                        {selectedStudent?.name || 'Unknown Student'}
-                      </h4>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsChangingVoucher(true);
-                          setIsVoucherPickerOpen(false);
-                          setTimeout(() => {
-                            voucherInputRef.current?.focus();
-                          }, 50);
-                        }}
-                        className="text-[10px] font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200/80 px-1.5 py-0.5 rounded cursor-pointer transition flex items-center gap-1 shrink-0"
-                        title="Choose a different voucher"
-                      >
-                        <Search className="w-2.5 h-2.5" />
-                        Change Voucher
-                      </button>
-                    </div>
-                    <p className="text-[10px] sm:text-[11px] text-slate-500 font-mono flex items-center gap-1 sm:gap-1.5 flex-wrap">
-                      <span className="font-semibold">{selectedVoucher.voucherNo}</span>
-                      {selectedStudent?.regNo && (
-                        <>
-                          <span>&bull;</span>
-                          <span>Reg: {selectedStudent.regNo}</span>
-                        </>
-                      )}
-                      {selectedClass?.name && (
-                        <>
-                          <span>&bull;</span>
-                          <span>Class: {selectedClass.name}</span>
-                        </>
-                      )}
-                      <span>&bull;</span>
-                      <span>{formatMonthName(selectedVoucher.month)}</span>
-                    </p>
-                  </div>
-                </div>
+  );
 
-                {/* Inline summary: Due · Paid · Balance */}
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono text-[11px] sm:text-xs shrink-0">
-                  <span className="text-slate-500 font-sans">
-                    Due <span className="font-bold text-slate-800 font-mono">{formatCurrency(selectedVoucher.netDue)}</span>
-                  </span>
-                  <span className="text-slate-500 font-sans">
-                    Paid <span className="font-bold text-emerald-700 font-mono">{formatCurrency(selectedVoucher.amountPaid)}</span>
-                  </span>
-                  {selectedVoucher.amountPaid >= dynamicNetDue ? (
-                    <span className="font-black text-emerald-800">
-                      {selectedVoucher.amountPaid > dynamicNetDue
-                        ? `+${formatCurrency(selectedVoucher.amountPaid - dynamicNetDue)} Advance`
-                        : '✓ Settled'}
-                    </span>
-                  ) : (
-                    <span className="text-slate-500 font-sans">
-                      Balance <span className="font-black text-rose-700 font-mono">{formatCurrency(dynamicRemaining)}</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
+  return (
+    <div className="space-y-6 relative">
+      {/* Top Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <Receipt className="w-6 h-6 text-teal-600" />
+            Fee Collections & Payment Ledger
+          </h2>
+          <p className="text-xs text-slate-500 mt-1">
+            Record direct fee payments, enter partial/remaining balances, and bulk import bank collection CSVs for {formatMonthName(activeMonth)}.
+          </p>
+        </div>
 
-            {/* Main Content Grid: Left & Right Panes */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-3.5 items-stretch overflow-y-auto flex-1 min-h-0 pr-0.5">
-              {/* Left Pane: Particulars Editor */}
-              <div className="lg:col-span-6 flex flex-col min-h-[220px] lg:h-full lg:min-h-0">
-                {selectedVoucher ? (
-                  <VoucherParticularsEditor
-                    compact={true}
-                    items={directItems}
-                    onChange={(updated) => {
-                      setDirectItems(updated);
-                      const mult = getEffectiveMultiple(
-                        roundingEnabled,
-                        roundingMultiple,
-                        selectedVoucher?.roundingMultiple
-                      );
-                      const newNet = Math.max(
-                        0,
-                        roundUpToMultiple(
-                          updated.reduce((s, p) => s + (Number(p.amount) || 0), 0),
-                          mult
-                        )
-                      );
-                      const newRem = Math.max(0, newNet - (selectedVoucher.amountPaid || 0));
-                      if (Number(directAmount) === selectedRemaining && newRem >= 0) {
-                        setDirectAmount(newRem);
-                      }
-                    }}
-                    originalItems={selectedVoucher.particulars}
-                    onResetToOriginal={() => {
-                      setDirectItems(selectedVoucher.particulars.map((p) => ({ ...p })));
-                      const rem = Math.max(0, selectedVoucher.netDue - selectedVoucher.amountPaid);
-                      setDirectAmount(rem);
-                    }}
-                    onSaveLineItems={handleSaveLineItemsOnly}
-                    amountPaid={selectedVoucher.amountPaid}
-                    studentId={selectedVoucher.studentId}
-                  />
-                ) : (
-                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-6 text-center flex flex-col items-center justify-center h-full min-h-[220px] text-slate-400">
-                    <div className="p-2.5 bg-white text-slate-400 rounded-full mb-2 border border-slate-200 shadow-2xs">
-                      <Receipt className="w-4 h-4 text-teal-600" />
-                    </div>
-                    <div className="font-bold text-slate-700 text-xs mb-1">
-                      Fee Heads & Breakdown
-                    </div>
-                    <p className="text-[11px] text-slate-500 max-w-xs">
-                      Select a fee voucher in the header above to review, customize, and save particulars.
-                    </p>
-                  </div>
-                )}
-              </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {/* View Mode Toggle */}
+          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+            <button
+              onClick={() => setViewMode('grid')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+                viewMode === 'grid'
+                  ? 'bg-white text-teal-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Grid View"
+            >
+              <LayoutGrid className="w-4 h-4" />
+              <span>Grid</span>
+            </button>
+            <button
+              onClick={() => setViewMode('list')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+                viewMode === 'list'
+                  ? 'bg-white text-teal-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="List View"
+            >
+              <List className="w-4 h-4" />
+              <span>List</span>
+            </button>
+          </div>
 
-              {/* Right Pane: Collection Form */}
-              <div className="lg:col-span-6 flex flex-col min-h-[260px] lg:h-full lg:min-h-0 w-full">
-                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs flex flex-col w-full h-full">
-                  {/* Header Bar */}
-                  <div className="bg-slate-50 border-b border-slate-200 px-2.5 py-1.5 sm:px-3 sm:py-2 flex items-center justify-between shrink-0">
-                    <div className="flex items-center gap-2">
-                      <Receipt className="w-3.5 h-3.5 text-emerald-600" />
-                      <span className="font-bold text-xs text-slate-800">Collection & Payment Details</span>
-                    </div>
-                  </div>
+          {/* Export CSV & Copy Toolbar */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              id="btn-collections-export-csv"
+              onClick={handleExportCsv}
+              disabled={sortedCollections.length === 0}
+              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3.5 py-2 rounded-xl text-xs border border-slate-200 shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-100"
+              title={sortedCollections.length === 0 ? 'No collection records to export' : 'Download Fee Collections & Payment Ledger as CSV'}
+            >
+              <Download className="w-4 h-4 text-slate-600" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              id="btn-collections-copy-csv"
+              onClick={handleCopyCsvToClipboard}
+              disabled={sortedCollections.length === 0}
+              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3.5 py-2 rounded-xl text-xs border border-slate-200 shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-100"
+              title={sortedCollections.length === 0 ? 'No collection records to copy' : 'Copy Collections & Payment Ledger CSV data to clipboard'}
+            >
+              {copiedCsv ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-600" />
+                  <span className="text-emerald-700">Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-4 h-4 text-slate-600" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
 
-                  {/* Form Content */}
-                  <form onSubmit={handleSaveDirectPayment} className="flex flex-col justify-between flex-1 min-h-0 text-xs">
-                    <div className="p-3 sm:p-3.5 overflow-y-auto flex-1 space-y-2.5 bg-slate-50/40">
-                      {/* Amount Section */}
-                      <div>
-                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                          <label className="block font-bold text-slate-700 text-[11px]">
-                            Collection Amount ({getCurrencyCode()}) *
-                          </label>
-                          {selectedVoucher && dynamicRemaining > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => setDirectAmount(dynamicRemaining)}
-                              className="text-[10px] sm:text-[11px] text-teal-600 hover:text-teal-800 font-bold hover:underline cursor-pointer"
-                            >
-                              Fill balance ({formatCurrency(dynamicRemaining)})
-                            </button>
-                          ) : null}
-                        </div>
-                        <div className="relative">
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400 text-xs">
-                            {getCurrencyCode()}
-                          </span>
-                          <NumericInput
-
-                            min="1"
-                            step="1"
-                            required
-                            disabled={!selectedVoucher}
-                            value={directAmount}
-                            onWheel={(e) => (e.target as HTMLElement).blur()}
-                            onChange={(e) =>
-                              setDirectAmount(
-                                e.target.value === '' ? '' : Number(e.target.value)
-                              )
-                            }
-                            placeholder={selectedVoucher ? "Enter Amount" : "Select voucher first"}
-                            className="w-full h-[38px] pl-9 pr-3 bg-white border border-slate-200 rounded-lg font-bold text-sm text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                        </div>
-
-                        {selectedVoucher && dynamicRemaining <= 0 && (
-                          <p className="mt-1.5 text-[10px] text-slate-500">
-                            Fully paid. Any amount entered is held as advance.
-                          </p>
-                        )}
-
-                        {selectedVoucher &&
-                          typeof directAmount === 'number' &&
-                          directAmount > dynamicRemaining && (
-                            <div className="mt-1.5 flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-md px-2 py-1">
-                              <Info className="w-3 h-3 shrink-0" />
-                              <span className="text-[10px] font-medium">
-                                Excess {formatCurrency(directAmount - dynamicRemaining)} to be held as credit / advance.
-                              </span>
-                            </div>
-                          )}
-                      </div>
-
-                      {/* Payment Mode & Date */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1 text-[11px]">
-                            Payment Mode *
-                          </label>
-                          <select
-                            value={directMode}
-                            disabled={!selectedVoucher}
-                            onChange={(e) => setDirectMode(e.target.value as any)}
-                            className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg font-semibold text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          >
-                            <option value="SchoolCashier">School Cashier</option>
-                            <option value="BankDeposit">Bank Deposit</option>
-                            <option value="OnlineTransfer">Online Transfer</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1 text-[11px]">
-                            Collection Date *
-                          </label>
-                          <DatePicker
-                            value={directDate}
-                            required
-                            disabled={!selectedVoucher}
-                            themeColor={themeConfig?.color || 'teal'}
-                            onChange={(newDate) => setDirectDate(newDate)}
-                            idPrefix="collection-direct-date"
-                            placeholder="Select Collection Date"
-                            className="w-full"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Compacted Bank Ref & Notes */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1 text-[11px]">
-                            Bank Ref / Slip #
-                          </label>
-                          <input
-                            type="text"
-                            disabled={!selectedVoucher}
-                            placeholder="e.g. TXN-981120"
-                            value={directRef}
-                            onChange={(e) => setDirectRef(e.target.value)}
-                            className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:bg-slate-100"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1 text-[11px]">
-                            Notes (Optional)
-                          </label>
-                          <input
-                            type="text"
-                            disabled={!selectedVoucher}
-                            placeholder="Optional receipt notes"
-                            value={directNotes}
-                            onChange={(e) => setDirectNotes(e.target.value)}
-                            className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:bg-slate-100"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Modal Footer Controls */}
-                    <div className="bg-slate-50 border-t border-slate-200 p-2.5 sm:px-3 sm:py-2.5 flex items-center justify-end gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setShowDirectModal(false)}
-                        className="px-3.5 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer text-xs font-semibold transition"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={!selectedVoucher || Number(directAmount) <= 0 || financialSaving}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs transition cursor-pointer text-xs disabled:opacity-40 flex items-center gap-1.5"
-                      >
-                        <Receipt className="w-3.5 h-3.5" />
-                        <span>Record Collection ({directAmount ? formatCurrency(Number(directAmount)) : formatCurrency(0)})</span>
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
+          {hasPermission('fees.collect') && (
+            <div className="flex items-start gap-2.5">
+              <button
+                type="button"
+                id="btn-record-payment"
+                onClick={() => handleOpenDirectCollection()}
+                className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Record Payment
+              </button>
+              <button
+                type="button"
+                id="btn-scan-collect"
+                onClick={() => setShowScanCollect(true)}
+                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
+                title="Scan voucher QR codes and record payments in bulk"
+              >
+                <QrCode className="w-4 h-4" />
+                Scan &amp; Collect
+              </button>
+              <button
+                type="button"
+                id="btn-bulk-csv-import"
+                onClick={() => setShowBulkModal(true)}
+                className="flex items-center gap-2 bg-teal-600 hover:bg-teal-700 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
+                title="Bulk import fee collections from CSV"
+              >
+                <Upload className="w-4 h-4" />
+                Bulk CSV Import
+              </button>
             </div>
+          )}
+        </div>
+      </div>
+
+      {/* Search & Stats Bar */}
+      <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+        <div className="relative w-full sm:w-80">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            placeholder="Search by session #, date, notes, student Reg #..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+          />
+        </div>
+        <div className="flex items-center gap-4 text-slate-500 font-medium">
+          <div>
+            Showing <span className="font-bold text-slate-800">{sortedCollections.length}</span> of{' '}
+            <span className="font-bold text-slate-800">{collections.length}</span> session(s)
+          </div>
+          <div className="h-4 w-px bg-slate-200" />
+          <div className="text-emerald-700 font-bold">
+            Total: {formatCurrency(sortedCollections.reduce((sum, c) => sum + c.totalAmount, 0))}
+          </div>
+          {historyFrom && historyFrom > '0000-01' && (
+            <button
+              type="button"
+              onClick={() => void ensureHistoryLoaded('0000-01')}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-600 cursor-pointer"
+              title="Closed months are loaded on demand"
+            >
+              Load older sessions
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Collections Grid View */}
+      {viewMode === 'grid' && (
+        <div className="space-y-4">
+          {sortedCollections.length > 0 ? (
+            sortedCollections.map((col) => {
+              const colTxns = transactions.filter((t) => t.collectionId === col.id);
+
+              return (
+                <div
+                  key={col.id}
+                  style={{
+                    background: `linear-gradient(160deg, ${preset.lightBg}40 0%, #ffffff 35%, #ffffff 100%)`,
+                  }}
+                  className="rounded-2xl border border-slate-200/80 hover:border-slate-300 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 overflow-hidden"
+                >
+                  {/* Theme Accent Bar */}
+                  <div
+                    className="h-1.5 w-full"
+                    style={{
+                      background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)`,
+                    }}
+                  />
+
+                  <div className="p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                      <div className="flex items-center gap-3">
+                        <div
+                          className="w-10 h-10 rounded-xl border flex items-center justify-center font-bold shadow-2xs"
+                          style={{
+                            backgroundColor: preset.lightBg,
+                            borderColor: preset.lightBorder,
+                            color: preset.primaryColor,
+                          }}
+                        >
+                          <Receipt className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-bold text-slate-900 text-base">{col.collectionNo}</h3>
+                            {col.source === 'bank' ? (
+                              <span className="text-[10px] font-bold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
+                                Bank Statement
+                              </span>
+                            ) : col.isBulkImport ? (
+                              <span className="text-[10px] font-bold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
+                                Bulk CSV Import
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
+                                Direct Collection
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 font-mono">
+                            Date: {col.date} &bull; {col.transactionCount} Transaction(s)
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="text-lg font-bold text-emerald-600">
+                          {formatCurrency(col.totalAmount)}
+                        </span>
+                        {colTxns.length > 1 ? (
+                          <button
+                            onClick={() => handleOpenCollectionReceipts(col)}
+                            title={`View & print all ${colTxns.length} payment receipts in batch`}
+                            className="px-2.5 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 hover:text-teal-800 border border-teal-200 rounded-lg transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            <span>Batch Receipts ({colTxns.length})</span>
+                          </button>
+                        ) : colTxns.length === 1 ? (
+                          <button
+                            onClick={() => handleOpenCollectionReceipts(col)}
+                            title="Print Payment Receipt Slip"
+                            className="px-2.5 py-1 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 hover:text-teal-800 border border-teal-200 rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            <span>Receipt</span>
+                          </button>
+                        ) : null}
+                        {hasPermission('fees.delete') && (
+                          <button
+                            onClick={() => handleDeleteSession(col)}
+                            title="Delete Collection Session"
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                  {/* Sub Transactions List (Collapsible) */}
+                  <div className="space-y-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleCollectionCollapse(col.id)}
+                      className="w-full flex items-center justify-between text-left py-1 group cursor-pointer select-none rounded-lg hover:bg-slate-50/80 px-1 -mx-1 transition"
+                      title={expandedCollections[col.id] ? 'Hide itemized transactions' : 'Show itemized transactions'}
+                    >
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-[11px] font-bold text-slate-600 group-hover:text-slate-900 uppercase tracking-wider transition">
+                          Itemized Voucher Payment Transactions:
+                        </h4>
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                          {colTxns.length}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 group-hover:text-teal-700 transition">
+                        <span>{expandedCollections[col.id] ? 'Hide' : 'Show'}</span>
+                        {expandedCollections[col.id] ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-600 transition" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-600 transition" />
+                        )}
+                      </div>
+                    </button>
+
+                    {expandedCollections[col.id] && (
+                      <div className="divide-y divide-slate-100 bg-slate-50/70 rounded-xl border border-slate-100 text-xs overflow-hidden transition-all duration-200">
+                        {colTxns.map((t) => {
+                          const vch = vouchers.find((v) => v.id === t.voucherId);
+                          const stu = students.find((s) => s.id === t.studentId);
+
+                          return (
+                            <div key={t.id} className="p-2.5 flex items-center justify-between">
+                              <div className="flex items-center gap-2.5">
+                                <span className="font-mono font-bold text-slate-800 text-[11px]">
+                                  {t.txnNo}
+                                </span>
+                                <StudentAvatar photoUrl={stu?.photoUrl} name={stu?.name || 'Student'} size="xs" />
+                                <span className="font-bold text-slate-900">{stu?.name}</span>
+                                <span className="text-slate-500 text-[11px] font-mono" title="Registration No.">
+                                  Reg # {stu?.regNo || '—'}
+                                </span>
+                                <span className="text-slate-400 text-[11px] font-mono">
+                                  ({vch?.voucherNo})
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-3">
+                                <span className="text-[11px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-medium">
+                                  {paymentModeText(t.paymentMode)} {t.referenceNo ? `(${t.referenceNo})` : ''}
+                                </span>
+                                <span className="font-bold text-emerald-700">
+                                  {formatCurrency(t.amount)}
+                                </span>
+                                <button
+                                  onClick={() => handleOpenCollectionReceipts(col, t.id)}
+                                  title={`View & print payment receipt for ${stu?.name || 'student'}`}
+                                  className="px-2 py-0.5 text-[11px] font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 hover:text-teal-800 border border-teal-200 rounded flex items-center gap-1 transition cursor-pointer"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                  <span>Slip</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })
+          ) : (
+            <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-400 italic">
+              No fee collection sessions recorded yet. Click "Record Payment" to record a collection.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Collections List Table View */}
+      {viewMode === 'list' && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
+                <tr className="whitespace-nowrap select-none">
+                  <th
+                    onClick={() => handleSort('sr')}
+                    className="p-3.5 w-14 text-center whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
+                    title="Sort by Serial / Chronological Order"
+                  >
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <span>Sr #</span>
+                      {renderSortIndicator('sr')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort('date')}
+                    className="p-3.5 w-28 whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
+                    title="Sort by Date"
+                  >
+                    <div className="inline-flex items-center gap-1">
+                      <span>Date</span>
+                      {renderSortIndicator('date')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort('type')}
+                    className="p-3.5 w-32 whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
+                    title="Sort by Type / Source"
+                  >
+                    <div className="inline-flex items-center gap-1">
+                      <span>Type / Source</span>
+                      {renderSortIndicator('type')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort('transactions')}
+                    className="p-3.5 w-24 text-center whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
+                    title="Sort by Number of Transactions"
+                  >
+                    <div className="inline-flex items-center justify-center gap-1">
+                      <span>Transactions</span>
+                      {renderSortIndicator('transactions')}
+                    </div>
+                  </th>
+                  <th className="p-3.5 whitespace-nowrap">Voucher & Student Summary</th>
+                  <th
+                    onClick={() => handleSort('totalAmount')}
+                    className="p-3.5 w-32 text-right whitespace-nowrap cursor-pointer hover:bg-slate-100/90 group transition"
+                    title="Sort by Total Amount Collected"
+                  >
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <span>Total Collected</span>
+                      {renderSortIndicator('totalAmount')}
+                    </div>
+                  </th>
+                  <th className="p-3.5 text-right w-24 whitespace-nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sortedCollections.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="p-8 text-center text-slate-400 italic"
+                    >
+                      No fee collection sessions match your search.
+                    </td>
+                  </tr>
+                ) : (
+                  sortedCollections.map((col) => {
+                    const colTxns = transactions.filter((t) => t.collectionId === col.id);
+
+                    return (
+                      <tr key={col.id} className="hover:bg-slate-50/80 transition">
+                        <td className="p-3.5 text-center font-bold text-slate-500 font-mono whitespace-nowrap">
+                          {srByCollectionId.get(col.id)}
+                        </td>
+                        <td className="p-3.5 text-slate-600 whitespace-nowrap font-mono">
+                          {col.date}
+                        </td>
+                        <td className="p-3.5 whitespace-nowrap">
+                          {col.source === 'bank' ? (
+                            <span className="inline-flex items-center text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded">
+                              Bank Statement
+                            </span>
+                          ) : col.isBulkImport ? (
+                            <span className="inline-flex items-center text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded">
+                              Bulk CSV Import
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded">
+                              Direct Collection
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3.5 text-center font-bold text-slate-700 whitespace-nowrap">
+                          {col.transactionCount}
+                        </td>
+                        <td className="p-3.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleCollectionCollapse(col.id)}
+                            aria-expanded={!!expandedCollections[col.id]}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-teal-700 transition cursor-pointer select-none"
+                          >
+                            <span>
+                              {expandedCollections[col.id] ? 'Hide' : 'Show'} {colTxns.length} student{colTxns.length === 1 ? '' : 's'}
+                            </span>
+                            {expandedCollections[col.id] ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          {expandedCollections[col.id] && (
+                          <div className="flex flex-wrap items-center gap-1.5 max-w-xl mt-1.5">
+                            {colTxns.map((t) => {
+                              const stu = students.find((s) => s.id === t.studentId);
+                              return (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => handleOpenCollectionReceipts(col, t.id)}
+                                  title={`View & print payment receipt for ${stu?.name || 'student'}`}
+                                  className="inline-flex items-center gap-1 bg-slate-100 hover:bg-teal-50 hover:border-teal-300 border border-slate-200 text-slate-700 hover:text-teal-800 text-[10px] font-semibold px-2 py-0.5 rounded whitespace-nowrap transition cursor-pointer"
+                                >
+                                  <StudentAvatar photoUrl={stu?.photoUrl} name={stu?.name || 'Student'} size="xs" />
+                                  <span>{stu?.name || 'Student'}</span>
+                                  <span className="text-emerald-700 font-bold ml-0.5">({formatCurrency(t.amount)})</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          )}
+                        </td>
+                        <td className="p-3.5 text-right font-mono font-bold text-sm text-emerald-700 whitespace-nowrap">
+                          {formatCurrency(col.totalAmount)}
+                        </td>
+                        <td className="p-3.5 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {colTxns.length > 1 ? (
+                              <button
+                                onClick={() => handleOpenCollectionReceipts(col)}
+                                title={`View & print all ${colTxns.length} payment receipts in batch`}
+                                className="px-2 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition flex items-center gap-1 cursor-pointer"
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                                <span>Receipts ({colTxns.length})</span>
+                              </button>
+                            ) : colTxns.length === 1 ? (
+                              <button
+                                onClick={() => handleOpenCollectionReceipts(col)}
+                                title="Print Payment Receipt"
+                                className="p-1.5 text-teal-600 hover:text-teal-800 hover:bg-teal-50 rounded-lg transition cursor-pointer"
+                              >
+                                <Receipt className="w-4 h-4" />
+                              </button>
+                            ) : null}
+                            {hasPermission('fees.delete') && (
+                              <button
+                                onClick={() => handleDeleteSession(col)}
+                                title="Delete Collection Session"
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
+      )}
+
+      {/* Direct Quick Payment / Collection Modal */}
+      {collect.isOpen && (
+        <CollectPaymentModal
+          collect={collect}
+          picker={voucherPicker}
+          showPicker={isChangingVoucher}
+          onChangeVoucher={() => {
+            setIsChangingVoucher(true);
+            setIsVoucherPickerOpen(false);
+          }}
+          onRequestClose={() => {
+            if (isVoucherPickerOpen) {
+              setIsVoucherPickerOpen(false);
+              return true;
+            }
+          }}
+          themeColor={themeConfig?.color}
+        />
       )}
 
       {/* Bulk CSV Import Modal */}

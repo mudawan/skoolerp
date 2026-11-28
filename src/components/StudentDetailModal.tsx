@@ -1,3 +1,4 @@
+import { FLEX_LABEL_MAX_LENGTH } from '../utils/voucherTheme';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
@@ -848,6 +849,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                           <div className="flex-1 min-w-0">
                             <input
                               type="text"
+                              maxLength={FLEX_LABEL_MAX_LENGTH}
                               value={it.label}
                               onChange={(e) =>
                                 setAdmItems((prev) =>

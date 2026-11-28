@@ -1,3 +1,4 @@
+import type { ScanCollectRow } from '../utils/scanCollect';
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { normalizePaymentMode, PAYMENT_MODES, DEFAULT_PAYMENT_MODE } from '../utils/paymentMode';
@@ -14,6 +15,7 @@ import {
   FeeCollection,
   FeeTemplate,
   FeeVoucher,
+  VoucherWriteOff,
   InstituteProfile,
   MonthClosureStatus,
   ParticularKind,
@@ -59,7 +61,7 @@ import {
   ROLE_PRESET_PERMISSIONS,
   getEffectiveRole,
 } from '../utils/permissions';
-import { calculateStudentVoucherPreview, computeReissue, ReissuePreview, formatMonthName, getCurrentMonthString, getDaysInMonth, getEffectiveMultiple, getNextMonthString, getPreviousMonthString, roundUpToMultiple, recalculateVoucherChain, reverseCollectionPayments, getChangedVouchers, getLockedMonthsTouched, formatLockedImpactMessage, VoucherPreviewCalculation, normalizeDateToISO, normalizeNationalId, formatCurrency, DEFAULT_CURRENCY, setActiveCurrency } from '../utils/feeMath';
+import { sanitizeTemplates, calculateStudentVoucherPreview, computeReissue, ReissuePreview, formatMonthName, getCurrentMonthString, getDaysInMonth, getEffectiveMultiple, getNextMonthString, getPreviousMonthString, roundUpToMultiple, recalculateVoucherChain, reverseCollectionPayments, getChangedVouchers, restoreVouchersAbsorbedByDeleted, getLockedMonthsTouched, formatLockedImpactMessage, VoucherPreviewCalculation, normalizeDateToISO, normalizeNationalId, formatCurrency, DEFAULT_CURRENCY, setActiveCurrency } from '../utils/feeMath';
 import { reconcileFamiliesAndStudents } from '../utils/familyReconcile';
 import {
   fetchServerState,
@@ -83,6 +85,8 @@ import {
   apiSavePreferences,
   apiCarryForwardBatch,
   apiUndoCarryForwardBatch,
+  apiWriteOffStudent,
+  apiReverseWriteOff,
   apiVoucherBatchUpdate,
   apiFetchHistory,
   apiFetchAllFinancialIds,
@@ -197,7 +201,12 @@ interface AppContextType {
   bulkAddStudents: (
     students: Array<Omit<Student, 'id' | 'studentNo' | 'regNo' | 'createdDate'> & { regNo?: string; studentNo?: string }>
   ) => Promise<{ success: boolean; importedCount: number; error?: string }>;
-  updateStudent: (id: string, updates: Partial<Student>) => Promise<{ success: boolean; error?: string }>;
+  /**
+   * `opts.cnicScope` answers "what does a new father National ID mean?" when no family has it:
+   * 'newFamily' creates a family for it and moves the student there; 'wholeFamily' corrects the
+   * CNIC of the student's family and of every student in it.
+   */
+  updateStudent: (id: string, updates: Partial<Student>, opts?: { cnicScope?: 'newFamily' | 'wholeFamily' }) => Promise<{ success: boolean; error?: string }>;
   deleteStudent: (id: string) => Promise<{ success: boolean; error?: string }>;
   bulkDeleteStudents: (ids: string[]) => Promise<{ deletedCount: number; skippedIds: string[]; error?: string }>;
 
@@ -208,7 +217,6 @@ interface AppContextType {
   deleteFamily: (id: string) => Promise<{ success: boolean; error?: string }>;
   deleteFamilies: (ids: string[]) => Promise<{ success: boolean; error?: string }>;
   addStudentToFamily: (familyId: string, studentId: string) => Promise<{ success: boolean; error?: string }>;
-  removeStudentFromFamily: (familyId: string, studentId: string) => Promise<{ success: boolean; error?: string }>;
 
   // Transport
   buses: TransportBus[];
@@ -250,13 +258,6 @@ interface AppContextType {
     items: Array<{ kind: ParticularKind; label: string; defaultAmount: number; sortOrder: number }>
   ) => Promise<{ success: boolean; error?: string }>;
   deleteClassTemplates: (classId: string, month?: string) => Promise<{ success: boolean; error?: string }>;
-  saveStudentTemplateOverride: (
-    studentId: string,
-    kind: ParticularKind,
-    label: string,
-    amount: number,
-    month?: string
-  ) => Promise<{ success: boolean; error?: string }>;
   saveStudentTemplateOverrides: (
     studentId: string,
     month: string,
@@ -314,7 +315,7 @@ interface AppContextType {
    * remaining balance plus the operator's fine (added to the voucher's Fine line). No rounding at collection.
    */
   collectScannedVouchers: (
-    rows: { voucherId: string; fine: number; date: string; paymentMode: PaymentTransaction['paymentMode'] }[],
+    rows: ScanCollectRow[],
   ) => Promise<{ success: boolean; count?: number; total?: number; error?: string }>;
   updateVoucherParticulars: (
     voucherId: string,
@@ -392,7 +393,7 @@ interface AppContextType {
   // Collections & Transactions
   collections: FeeCollection[];
   transactions: PaymentTransaction[];
-  deleteCollection: (id: string) => Promise<{ success: boolean; error?: string }>;
+  deleteCollection: (id: string) => Promise<{ success: boolean; error?: string; bankCreditsReturned?: number }>;
 
   // UI Preferences & Themes
   isSidebarCollapsed: boolean;
@@ -423,6 +424,12 @@ interface AppContextType {
   // Month Closure Check Helper & Lock Management
   getMonthClosureStatus: (month: string) => MonthClosureStatus;
   lockedMonths: string[];
+  writeOffs: VoucherWriteOff[];
+  writeOffStudent: (
+    studentId: string,
+    params: { expectedAmount: number; reason: string; month: string; date: string }
+  ) => Promise<{ success: boolean; writeOff?: VoucherWriteOff; error?: string }>;
+  reverseWriteOff: (writeOffId: string, reason: string) => Promise<{ success: boolean; error?: string }>;
   /** Earliest billing month whose vouchers/collections/transactions are loaded ('' until first load). */
   historyFrom: string;
   /** Load closed history down to `fromMonth` (YYYY-MM; '0000-01' = everything). Resolves when merged. */
@@ -1142,6 +1149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
 
   const [lockedMonths, setLockedMonths] = useState<string[]>(() => []);
+  const [writeOffs, setWriteOffs] = useState<VoucherWriteOff[]>(() => []);
   const [lockedMonthDetails, setLockedMonthDetails] = useState<Record<string, LockedMonthInfo>>({});
 
   const isRemoteUpdateRef = useRef(false);
@@ -1192,6 +1200,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (Array.isArray(d.bankAccounts)) setBankAccounts(d.bankAccounts);
     if (Array.isArray(d.studentAccountHistory)) setStudentAccountHistory(d.studentAccountHistory);
     if (Array.isArray(d.lockedMonths)) setLockedMonths(d.lockedMonths);
+    if (Array.isArray(d.writeOffs)) setWriteOffs(d.writeOffs);
     if (Array.isArray(d.lockedMonthDetails)) {
       const map: Record<string, LockedMonthInfo> = {};
       for (const x of d.lockedMonthDetails) {
@@ -2219,32 +2228,113 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, importedCount: out.length };
   };
 
-  const updateStudent = async (id: string, updates: Partial<Student>) => {
+  const updateStudent = async (id: string, updates: Partial<Student>, opts?: { cnicScope?: 'newFamily' | 'wholeFamily' }) => {
     const perm = ensureMutationAllowed('Student update');
     if (!perm.allowed) return { success: false, error: perm.error };
 
     let history: HistoryInput[] = [];
+    let famWork: Family[] = [];
     const res = await commitEntity(
       'students',
       (cur: Student[]) => {
         history = [];
+        famWork = [...(listsRef.current.families as Family[])];
         const target = cur.find((st) => st.id === id);
         if (!target) return { error: 'Student not found.' };
 
-        const oldFamilyId = target.familyId;
-        const newFamilyId = updates.familyId !== undefined ? updates.familyId || undefined : oldFamilyId;
+        // A student always belongs to a family, and the family's father National ID is
+        // the student's father National ID. Work out where the student ends up.
+        const nextUpdates: Partial<Student> = { ...updates };
+        const mergedCnic = (nextUpdates.fatherNationalId ?? target.fatherNationalId ?? '').trim();
+        const mergedName = (nextUpdates.fatherName ?? target.fatherName ?? '').trim();
+        const mergedPhone = (nextUpdates.fatherPhone ?? target.fatherPhone ?? '').trim();
+        const sameCnic = (a?: string, b?: string) => {
+          const x = normalizeNationalId(a);
+          return x.length > 0 && x === normalizeNationalId(b);
+        };
+        const familyByCnic = () => famWork.find((f) => sameCnic(f.fatherNationalId, mergedCnic));
+        const createFamilyForCnic = (): { id: string } | { error: string } => {
+          const clash = validateFamilyNationalId(mergedCnic);
+          if (clash) return { error: clash };
+          const fam: Family = {
+            id: generateUniqueId('fam'),
+            familyNo: PENDING_FAMILY_NO,
+            headName: mergedName || target.name,
+            contactPhone: mergedPhone,
+            fatherNationalId: mergedCnic,
+            address: '',
+            memberStudentIds: [],
+          };
+          famWork = [...famWork, fam];
+          return { id: fam.id };
+        };
 
-        if (updates.familyId !== undefined && newFamilyId !== oldFamilyId) {
-          const fams = listsRef.current.families as Family[];
+        const oldFamilyId = target.familyId;
+        let newFamilyId = updates.familyId !== undefined ? updates.familyId || undefined : oldFamilyId;
+        let familyNote = '';
+        let memberCnicUpdate: string | null = null; // set when a whole family's CNIC is corrected
+
+        const cnicEdited =
+          nextUpdates.fatherNationalId !== undefined && !sameCnic(nextUpdates.fatherNationalId, target.fatherNationalId);
+
+        if (opts?.cnicScope === 'newFamily') {
+          if (!mergedCnic) return { error: 'Father National ID is required.' };
+          const made = createFamilyForCnic();
+          if ('error' in made) return { error: made.error };
+          newFamilyId = made.id;
+        } else if (opts?.cnicScope === 'wholeFamily' && oldFamilyId) {
+          const clash = validateFamilyNationalId(mergedCnic, oldFamilyId);
+          if (clash) return { error: clash };
+          famWork = famWork.map((f) => (f.id === oldFamilyId ? { ...f, fatherNationalId: mergedCnic } : f));
+          memberCnicUpdate = mergedCnic;
+          newFamilyId = oldFamilyId;
+        } else if (!newFamilyId) {
+          // No family chosen: use the family that has this father National ID, or make one.
+          if (!mergedCnic) return { error: 'Father National ID is required to place the student in a family.' };
+          const match = familyByCnic();
+          if (match) newFamilyId = match.id;
+          else {
+            const made = createFamilyForCnic();
+            if ('error' in made) return { error: made.error };
+            newFamilyId = made.id;
+          }
+        } else if (cnicEdited && newFamilyId === oldFamilyId) {
+          // The CNIC was changed on its own: it must lead to the family that has it.
+          const current = famWork.find((f) => f.id === oldFamilyId);
+          if (!current || !sameCnic(current.fatherNationalId, mergedCnic)) {
+            const match = familyByCnic();
+            if (!match) {
+              return {
+                error:
+                  'No family has this Father National ID. Choose whether to create a new family for it or to correct the ID for the whole family.',
+              };
+            }
+            newFamilyId = match.id;
+          }
+        }
+
+        // Moving to a family (by link, by dropdown or by CNIC) makes the student's
+        // father National ID the family's. Father name/phone are filled only if blank.
+        if (newFamilyId && newFamilyId !== oldFamilyId && opts?.cnicScope !== 'newFamily') {
+          const dest = famWork.find((f) => f.id === newFamilyId);
+          if (dest?.fatherNationalId?.trim() && !sameCnicExact(dest.fatherNationalId, mergedCnic)) {
+            familyNote = ` Father National ID changed from ${mergedCnic || 'blank'} to ${dest.fatherNationalId.trim()} to match the family.`;
+            nextUpdates.fatherNationalId = dest.fatherNationalId.trim();
+          }
+          if (dest && !mergedName && dest.headName) nextUpdates.fatherName = dest.headName;
+          if (dest && !mergedPhone && dest.contactPhone) nextUpdates.fatherPhone = dest.contactPhone;
+        }
+        updates = { ...nextUpdates, familyId: newFamilyId };
+
+        if (newFamilyId !== oldFamilyId) {
+          const fams = famWork;
           const oldFam = fams.find((f) => f.id === oldFamilyId);
           const newFam = fams.find((f) => f.id === newFamilyId);
           history.push({
             studentId: id,
             category: 'family',
-            actionTitle: newFamilyId ? 'Family Linked' : 'Family Unlinked',
-            description: newFamilyId
-              ? `Linked to Family ${newFam?.familyNo || 'New Family'} (Head: ${newFam?.headName || 'Guardian'}).`
-              : `Unlinked from Family ${oldFam?.familyNo || 'Family'}.`,
+            actionTitle: oldFamilyId ? 'Family Changed' : 'Family Linked',
+            description: `${oldFamilyId ? `Moved from Family ${oldFam?.familyNo || 'Family'} to` : 'Linked to'} Family ${newFam?.familyNo || 'New Family'} (Head: ${newFam?.headName || 'Guardian'}).${familyNote}`,
             previousValue: oldFam?.familyNo || 'None',
             newValue: newFam?.familyNo || 'None',
           });
@@ -2299,9 +2389,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (sanitizedUpdates.admissionDate !== undefined) {
           sanitizedUpdates.admissionDate = sanitizedUpdates.admissionDate ? (normalizeDateToISO(sanitizedUpdates.admissionDate) || sanitizedUpdates.admissionDate) : '';
         }
-        return cur.map((st) => (st.id === id ? { ...st, ...sanitizedUpdates, familyId: newFamilyId } : st));
+        return cur.map((st) => {
+          if (st.id === id) return { ...st, ...sanitizedUpdates, familyId: newFamilyId };
+          if (memberCnicUpdate && oldFamilyId && st.familyId === oldFamilyId) return { ...st, fatherNationalId: memberCnicUpdate };
+          return st;
+        });
       },
-      { history: () => history }
+      { history: () => history, familyBuild: () => famWork }
     );
     return res.success ? { success: true } : { success: false, error: res.error };
   };
@@ -2392,6 +2486,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const sanitized = { ...updates };
     if (sanitized.fatherNationalId !== undefined) sanitized.fatherNationalId = sanitized.fatherNationalId.trim();
+
+    // Changing a family's father National ID changes it on every student in the family
+    // too, in the same save, so a family and its students never disagree.
+    const existingFam = (listsRef.current.families as Family[]).find((f) => f.id === id);
+    if (
+      existingFam &&
+      sanitized.fatherNationalId !== undefined &&
+      sanitized.fatherNationalId.trim().toLowerCase() !== (existingFam.fatherNationalId || '').trim().toLowerCase()
+    ) {
+      const newCnic = sanitized.fatherNationalId;
+      const idCheck = validateFamilyNationalId(newCnic, id);
+      if (idCheck) return { success: false, error: idCheck };
+      const oldCnic = existingFam.fatherNationalId || 'blank';
+      const res = await commitEntity(
+        'students',
+        (cur: Student[]) => cur.map((st) => (st.familyId === id ? { ...st, fatherNationalId: newCnic } : st)),
+        {
+          familyBuild: (fams: Family[]) => fams.map((f) => (f.id === id ? { ...f, ...sanitized } : f)),
+          history: () =>
+            (listsRef.current.students as Student[])
+              .filter((st) => st.familyId === id && (st.fatherNationalId || '') !== newCnic)
+              .map((st) => ({
+                studentId: st.id,
+                category: 'family' as const,
+                actionTitle: 'Father National ID Updated',
+                description: `Family ${existingFam.familyNo} father National ID changed from ${oldCnic} to ${newCnic}; this student's record was updated to match.`,
+                previousValue: st.fatherNationalId || 'None',
+                newValue: newCnic,
+              })),
+        }
+      );
+      return res.success ? { success: true } : { success: false, error: res.error };
+    }
+
     const res = await commitEntity('families', (cur: Family[]) => {
       if (sanitized.fatherNationalId !== undefined) {
         const idCheck = validateFamilyNationalId(sanitized.fatherNationalId, id);
@@ -2411,32 +2539,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!perm.allowed) return { success: false, error: perm.error };
     const idSet = new Set(ids);
 
-    const res = await commitEntity('families', (cur: Family[]) => cur.filter((f) => !idSet.has(f.id)), {
-      afterSuccess: () => {
-        // The server cleared the link on this family's students; mirror that locally.
-        const cleared = (listsRef.current.students as Student[]).map((st) =>
-          st.familyId && idSet.has(st.familyId) ? { ...st, familyId: undefined } : st
-        );
-        listsRef.current = { ...listsRef.current, students: cleared };
-        setStudents(cleared);
-        studentsRef.current = cleared;
-      },
-    });
+    // A student always belongs to a family, so only families with no students can go.
+    const fams = listsRef.current.families as Family[];
+    const members = (listsRef.current.students as Student[]).filter((st) => st.familyId && idSet.has(st.familyId));
+    if (members.length > 0) {
+      const blocked = fams.filter((f) => members.some((m) => m.familyId === f.id));
+      const names = blocked.slice(0, 3).map((f) => `${f.familyNo} (${f.headName}, ${members.filter((m) => m.familyId === f.id).length})`).join('; ');
+      return {
+        success: false,
+        error: `Cannot delete ${blocked.length === 1 ? 'this family' : `${blocked.length} families`} with students: ${names}${blocked.length > 3 ? '…' : ''}. Move the students to another family first.`,
+      };
+    }
+
+    const res = await commitEntity('families', (cur: Family[]) => cur.filter((f) => !idSet.has(f.id)));
     return res.success ? { success: true } : { success: false, error: res.error };
   };
+
+  const sameCnicExact = (a?: string, b?: string) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
 
   const addStudentToFamily = async (familyId: string, studentId: string) => {
     const perm = ensureMutationAllowed('Family student assignment');
     if (!perm.allowed) return { success: false, error: perm.error };
     return updateStudent(studentId, { familyId });
-  };
-
-  const removeStudentFromFamily = async (familyId: string, studentId: string) => {
-    const perm = ensureMutationAllowed('Family student removal');
-    if (!perm.allowed) return { success: false, error: perm.error };
-    const student = (listsRef.current.students as Student[]).find((st) => st.id === studentId);
-    if (!student || student.familyId !== familyId) return { success: true };
-    return updateStudent(studentId, { familyId: '' });
   };
 
   // Transport Management
@@ -2961,16 +3085,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (isAll ? (!t.month || t.month === 'all') : t.month === month)
       );
       if (existing) {
-        return prev.map((t) =>
+        return sanitizeTemplates(prev.map((t) =>
           t.id === existing.id ? { ...t, ...template, month: targetMonth } : t
-        );
+        ));
       } else {
         const newTpl: FeeTemplate = {
           ...template,
           id: generateUniqueId('tpl'),
           month: targetMonth,
         };
-        return [...prev, newTpl].sort((a, b) => a.sortOrder - b.sortOrder);
+        return sanitizeTemplates([...prev, newTpl].sort((a, b) => a.sortOrder - b.sortOrder));
       }
     });
   };
@@ -2999,7 +3123,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         month: targetMonth,
         sortOrder: tpl.sortOrder ?? (idx + 1),
       }));
-      return [...preserved, ...taggedNewTemplates];
+      return sanitizeTemplates([...preserved, ...taggedNewTemplates]);
     });
   };
 
@@ -3016,46 +3140,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         // Delete the global override for this specific month
         return prev.filter((t) => !(!t.studentId && !t.classId && t.month === month));
-      }
-    });
-  };
-
-  const saveStudentTemplateOverride = async (
-    studentId: string,
-    kind: ParticularKind,
-    label: string,
-    amount: number,
-    month?: string
-  ) => {
-    const perm = ensureMutationAllowed('Save student fee template override');
-    if (!perm.allowed) return { success: false, error: perm.error };
-
-    const isAll = !month || month === 'all';
-    const targetMonth = isAll ? 'all' : month;
-    return commitEntity('templates', (prev: FeeTemplate[]) => {
-      const existing = prev.find(
-        (t) =>
-          t.studentId === studentId &&
-          t.kind === kind &&
-          (isAll ? (!t.month || t.month === 'all') : t.month === month)
-      );
-      if (existing) {
-        return prev.map((t) =>
-          t.id === existing.id
-            ? { ...t, label, defaultAmount: amount, month: targetMonth }
-            : t
-        );
-      } else {
-        const newTpl: FeeTemplate = {
-          id: generateUniqueId('tpl-override'),
-          studentId,
-          month: targetMonth,
-          kind,
-          label,
-          defaultAmount: amount,
-          sortOrder: 10,
-        };
-        return [...prev, newTpl];
       }
     });
   };
@@ -3107,7 +3191,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sortOrder: item.sortOrder,
         };
       });
-      return [...filtered, ...newOverrides];
+      return sanitizeTemplates([...filtered, ...newOverrides]);
     });
   };
 
@@ -3173,7 +3257,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sortOrder: item.sortOrder,
         };
       });
-      return [...filtered, ...newOverrides];
+      return sanitizeTemplates([...filtered, ...newOverrides]);
     });
   };
 
@@ -3213,7 +3297,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         });
       });
-      return [...filtered, ...newOverrides];
+      return sanitizeTemplates([...filtered, ...newOverrides]);
     });
   };
 
@@ -4205,7 +4289,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Scan & Collect: one all-or-nothing collection for the scanned vouchers. Every row pays the voucher's
   // remaining balance (already rounded when the voucher was issued) plus the operator's fine, exactly as typed.
   const collectScannedVouchers = (
-    rows: { voucherId: string; fine: number; date: string; paymentMode: PaymentTransaction['paymentMode'] }[]
+    rows: ScanCollectRow[]
   ): Promise<{ success: boolean; count?: number; total?: number; error?: string }> =>
     runFinancialWrite('Scan & Collect payments', async () => {
     const perm = ensureMutationAllowed('Payment collection');
@@ -4219,31 +4303,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Each payment keeps its own date and mode.
     const date = rows[0].date;
 
-    const vouchers = vouchersRef.current;
+    // The server has already ruled on every voucher when it was scanned, and rules again, atomically, on Record
+    // (closed month, reversed, carried, not the student's latest). Here only the list itself is checked.
     const seen = new Set<string>();
     const stamp = Date.now();
     const newTxns: PaymentTransaction[] = [];
     let total = 0;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
-      const voucher = vouchers.find((v) => v.id === row.voucherId);
-      if (!voucher) return { success: false, error: 'A scanned voucher was not found. Nothing was recorded.' };
+      const voucher = { id: row.voucherId, voucherNo: row.voucherNo, studentId: row.studentId, month: row.month, netDue: row.netDue, amountPaid: row.amountPaid };
       const label = voucher.voucherNo;
       if (seen.has(voucher.id)) return { success: false, error: `Voucher ${label} is in the list twice. Nothing was recorded.` };
       seen.add(voucher.id);
-      if (isMonthLocked(voucher.month)) {
-        return { success: false, error: `Fee books for ${formatMonthName(voucher.month)} are locked (${label}). Nothing was recorded.` };
-      }
-      if (voucher.status === 'Reversed') return { success: false, error: `Voucher ${label} was reversed. Nothing was recorded.` };
-      if (voucher.status === 'Carried') return { success: false, error: `Voucher ${label} was carried forward. Nothing was recorded.` };
-      if (vouchers.some((v) => v.studentId === voucher.studentId && v.status !== 'Reversed' && v.month > voucher.month)) {
-        return { success: false, error: `Voucher ${label} is not the student's latest voucher. Nothing was recorded.` };
-      }
       const fine = Number(row.fine) || 0;
       if (fine < 0) return { success: false, error: `The fine for ${label} cannot be negative. Nothing was recorded.` };
       const remaining = Math.max(0, voucher.netDue - voucher.amountPaid);
-      if (remaining <= 0) return { success: false, error: `Voucher ${label} has nothing left to pay. Nothing was recorded.` };
-      const amount = remaining + fine;
+      // A voucher with a balance collects exactly that balance; an already-paid one (a duplicate payment) collects the typed amount.
+      const base = remaining > 0 ? remaining : Number(row.amount) || 0;
+      if (base <= 0) return { success: false, error: `Enter the amount received for ${label} (it is already paid). Nothing was recorded.` };
+      const amount = base + fine;
       total += amount;
       newTxns.push({
         id: `txn-scan-${stamp}-${i}`,
@@ -4774,6 +4852,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     });
 
+  const adoptWriteOffVouchers = (updated: any[] | undefined) => {
+    const updateMap = new Map<string, FeeVoucher>();
+    (Array.isArray(updated) ? updated : []).forEach((uv: any) => {
+      if (uv && uv.id) updateMap.set(uv.id, uv);
+    });
+    const merged = vouchersRef.current.map((v) => updateMap.get(v.id) || v);
+    vouchersRef.current = merged;
+    setVouchers(merged);
+  };
+
+  const writeOffStudent = (
+    studentId: string,
+    params: { expectedAmount: number; reason: string; month: string; date: string }
+  ): Promise<{ success: boolean; writeOff?: VoucherWriteOff; error?: string }> =>
+    runFinancialWrite('Write-off', async () => {
+      const perm = ensureMutationAllowed('Write off outstanding');
+      if (!perm.allowed) return { success: false, error: perm.error };
+      if (!(params.reason || '').trim()) return { success: false, error: 'A reason is required.' };
+      const res = await apiWriteOffStudent(studentId, params);
+      if (!res.success || !res.writeOff) return { success: false, error: res.error || 'The write-off was not accepted.' };
+      adoptWriteOffVouchers(res.updatedVouchers);
+      setWriteOffs((prev) => [res.writeOff as VoucherWriteOff, ...prev.filter((w) => w.id !== res.writeOff.id)]);
+      return { success: true, writeOff: res.writeOff as VoucherWriteOff };
+    });
+
+  const reverseWriteOff = (writeOffId: string, reason: string): Promise<{ success: boolean; error?: string }> =>
+    runFinancialWrite('Write-off reversal', async () => {
+      const perm = ensureMutationAllowed('Reverse write-off');
+      if (!perm.allowed) return { success: false, error: perm.error };
+      if (!(reason || '').trim()) return { success: false, error: 'A reason is required.' };
+      const res = await apiReverseWriteOff(writeOffId, { reason });
+      if (!res.success || !res.writeOff) return { success: false, error: res.error || 'The reversal was not accepted.' };
+      adoptWriteOffVouchers(res.updatedVouchers);
+      setWriteOffs((prev) => prev.map((w) => (w.id === writeOffId ? (res.writeOff as VoucherWriteOff) : w)));
+      return { success: true };
+    });
+
   const undoCarryForwardVoucher = (voucherId: string): Promise<{ success: boolean; error?: string }> =>
     undoCarryForwardVouchers([voucherId]);
 
@@ -4879,7 +4994,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         healFromMonths[v.studentId] = v.month;
       }
     });
-    const baselineRemaining = vouchers.filter((v) => !idsToDelete.includes(v.id));
+    const baselineRemaining = restoreVouchersAbsorbedByDeleted(
+      vouchers.filter((v) => !idsToDelete.includes(v.id)),
+      vouchers.filter((v) => idsToDelete.includes(v.id))
+    );
     const dryRemaining =
       effectiveMode === 'auto-heal'
         ? recalculateVouchersSequence(baselineRemaining, affectedStudentIds, healFromMonths)
@@ -4931,15 +5049,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     }
 
-    let remainingList = vouchers.filter((v) => !idsToDelete.includes(v.id));
-    const baselineForUpsert = remainingList;
+    const withoutDeleted = vouchers.filter((v) => !idsToDelete.includes(v.id));
+    // Earlier vouchers that had been carried into a deleted month become open again.
+    let remainingList = restoreVouchersAbsorbedByDeleted(withoutDeleted, vouchers.filter((v) => idsToDelete.includes(v.id)));
     if (effectiveMode === 'auto-heal') {
       remainingList = recalculateVouchersSequence(remainingList, affectedStudentIds, healFromMonths);
     }
 
     const saved = await apiVoucherBatchUpdate({
-      voucherUpserts:
-        effectiveMode === 'auto-heal' ? getChangedVouchers(baselineForUpsert, remainingList) : [],
+      voucherUpserts: getChangedVouchers(withoutDeleted, remainingList),
       deleteVoucherIds: idsToDelete,
       deleteTransactionIds: voucherTxnIds,
       collectionUpdates: collectionUpdatesForApi,
@@ -5025,7 +5143,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         healFromMonths[v.studentId] = v.month;
       }
     });
-    const baselineRemaining = vouchers.filter((v) => !idsToDelete.includes(v.id));
+    const baselineRemaining = restoreVouchersAbsorbedByDeleted(
+      vouchers.filter((v) => !idsToDelete.includes(v.id)),
+      vouchers.filter((v) => idsToDelete.includes(v.id))
+    );
     const dryRemaining =
       effectiveMode === 'auto-heal'
         ? recalculateVouchersSequence(baselineRemaining, affectedStudentIds, healFromMonths)
@@ -5078,15 +5199,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     }
 
-    let remainingList = vouchers.filter((v) => !idsToDelete.includes(v.id));
-    const baselineForUpsert = remainingList;
+    const withoutDeleted = vouchers.filter((v) => !idsToDelete.includes(v.id));
+    // Earlier vouchers that had been carried into a deleted month become open again.
+    let remainingList = restoreVouchersAbsorbedByDeleted(withoutDeleted, vouchers.filter((v) => idsToDelete.includes(v.id)));
     if (effectiveMode === 'auto-heal') {
       remainingList = recalculateVouchersSequence(remainingList, affectedStudentIds, healFromMonths);
     }
 
     const saved = await apiVoucherBatchUpdate({
-      voucherUpserts:
-        effectiveMode === 'auto-heal' ? getChangedVouchers(baselineForUpsert, remainingList) : [],
+      voucherUpserts: getChangedVouchers(withoutDeleted, remainingList),
       deleteVoucherIds: idsToDelete,
       deleteTransactionIds: voucherTxnIds,
       collectionUpdates: collectionUpdatesForApi,
@@ -5119,7 +5240,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, deletedCount: idsToDelete.length };
   });
   // Collections Ledger Delete
-  const deleteCollection = (id: string): Promise<{ success: boolean; error?: string }> =>
+  const deleteCollection = (id: string): Promise<{ success: boolean; error?: string; bankCreditsReturned?: number }> =>
     runFinancialWrite('Collection deletion', async () => {
     const vouchers = vouchersRef.current;
     const transactions = transactionsRef.current;
@@ -5147,7 +5268,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const nextCols = collectionsRef.current.filter((c) => c.id !== id);
       collectionsRef.current = nextCols;
       setCollections(nextCols);
-      return { success: true };
+      return { success: true, bankCreditsReturned: emptyRes.bankCreditsReturned || 0 };
     }
 
     // Group deductions, fine reversals, and affected students per voucher
@@ -5239,7 +5360,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
       });
     }
-    return { success: true };
+    return { success: true, bankCreditsReturned: reversed.bankCreditsReturned || 0 };
     });
 
   // Settings
@@ -5587,7 +5708,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteFamily,
         deleteFamilies,
         addStudentToFamily,
-        removeStudentFromFamily,
         buses,
         stops,
         transportAssignments,
@@ -5611,7 +5731,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteGlobalTemplates,
         saveClassTemplateOverrides,
         deleteClassTemplates,
-        saveStudentTemplateOverride,
         saveStudentTemplateOverrides,
         bulkSaveMultipleStudentTemplateOverrides,
         deleteStudentTemplates,
@@ -5681,6 +5800,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setDefaultBankAccount,
         getMonthClosureStatus,
         lockedMonths,
+        writeOffs,
+        writeOffStudent,
+        reverseWriteOff,
         lockedMonthDetails,
         lockMonth,
         unlockMonth,

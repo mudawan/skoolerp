@@ -248,7 +248,7 @@ export async function suggestForTransactions(
   ctx: SuggestionContext,
   txns: TxForSuggestion[],
   assignedElsewhere: (txId: string) => Set<string>,
-  limit = 3
+  limit = 5
 ): Promise<Map<string, Suggestion[]>> {
   const fragsByTx = new Map<string, string[]>();
   const allTexts: string[] = [];

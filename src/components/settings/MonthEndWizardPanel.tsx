@@ -29,7 +29,7 @@ import { formatMonthName, getNextMonthString, getPreviousMonthString, normalizeM
 import { PaymentMode } from '../../types';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { CarryForwardModal } from '../vouchers/CarryForwardModal';
-import { PAYMENT_MODES, DEFAULT_PAYMENT_MODE, paymentModeText } from '../../utils/paymentMode';
+import { PAYMENT_MODES, paymentModeText } from '../../utils/paymentMode';
 import { NumericInput } from '../NumericInput';
 
 interface MonthEndWizardPanelProps {
@@ -62,8 +62,6 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
     bulkCarryForwardDefaulters,
     startActionLock,
     stopActionLock,
-    collectVoucherPayment,
-    financialSaving,
     defaultLateFeeRate,
     currentUser,
     hasPermission,
@@ -357,19 +355,6 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
     setCarryModalOpen(true);
   };
 
-  // Quick payment modal in Step 3
-  const [collectingVoucher, setCollectingVoucher] = useState<{
-    voucherId: string;
-    studentName: string;
-    voucherNo: string;
-    balance: number;
-    amount: number;
-    mode: PaymentMode;
-    refNo: string;
-    notes: string;
-    date: string;
-  } | null>(null);
-
   // Step 4 Lock notes and settings
   const [closureNotes, setClosureNotes] = useState('');
   const [advanceActiveMonth, setAdvanceActiveMonth] = useState(true);
@@ -406,32 +391,6 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
       showToast(e.message || 'An error occurred during carry-forward.', 'error');
     } finally {
       setIsProcessingCarry(false);
-    }
-  };
-
-  // Quick Payment Collection Submit
-  const handleQuickCollect = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!collectingVoucher || financialSaving) return;
-    if (collectingVoucher.amount <= 0) {
-      showToast('Payment amount must be greater than 0.', 'error');
-      return;
-    }
-
-    const res = await collectVoucherPayment(
-      collectingVoucher.voucherId,
-      collectingVoucher.amount,
-      collectingVoucher.mode,
-      collectingVoucher.refNo,
-      collectingVoucher.notes,
-      collectingVoucher.date
-    );
-
-    if (res.success) {
-      showToast(`Payment of ${formatCurrency(collectingVoucher.amount)} recorded successfully.`, 'success');
-      setCollectingVoucher(null);
-    } else {
-      showToast(res.error || 'Failed to record payment.', 'error');
     }
   };
 
@@ -777,7 +736,7 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
                   ? `This month is locked. Historical books are frozen.`
                   : uncarriedDefaulters.length === 0
                   ? `All vouchers are settled or carried forward! The month is ready to be locked in Step 4.`
-                  : `${uncarriedDefaulters.length} uncarried defaulter(s) detected. Please carry forward or collect them in Step 3.`}
+                  : `${uncarriedDefaulters.length} uncarried defaulter(s) detected. Please carry them forward in Step 3, or collect payment from the Collections or Defaulters screen first.`}
               </p>
             </div>
             <button
@@ -1206,7 +1165,6 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
                           {renderDefaulterSortIcon('balance')}
                         </div>
                       </th>
-                      <th className="p-3 text-center whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1235,26 +1193,6 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
                           </td>
                           <td className="p-3 text-right font-black text-rose-700 whitespace-nowrap">
                             {formatCurrency(balance)}
-                          </td>
-                          <td className="p-3 text-center whitespace-nowrap">
-                            <button
-                              onClick={() => {
-                                setCollectingVoucher({
-                                  voucherId: v.id,
-                                  studentName: student?.name || 'Student',
-                                  voucherNo: v.voucherNo,
-                                  balance,
-                                  amount: balance,
-                                  mode: DEFAULT_PAYMENT_MODE,
-                                  refNo: '',
-                                  notes: `Settlement prior to month close (${selectedMonth})`,
-                                  date: new Date().toISOString().split('T')[0],
-                                });
-                              }}
-                              className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[11px] font-bold transition cursor-pointer"
-                            >
-                              Collect Now
-                            </button>
                           </td>
                         </tr>
                       );
@@ -1460,110 +1398,6 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
           onClose={() => setCarryModalOpen(false)}
           onConfirm={handleCarryForwardAll}
         />
-      )}
-
-      {collectingVoucher && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h4 className="text-sm font-extrabold text-slate-900">Record Fee Collection</h4>
-                <p className="text-xs text-slate-500">{collectingVoucher.studentName} &bull; {collectingVoucher.voucherNo}</p>
-              </div>
-              <button
-                onClick={() => setCollectingVoucher(null)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleQuickCollect} className="space-y-3 text-xs">
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between font-bold">
-                <span className="text-slate-600">Outstanding Balance:</span>
-                <span className="text-rose-700 text-sm font-black">{formatCurrency(collectingVoucher.balance)}</span>
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Amount to Collect ({getCurrencyCode()}):</label>
-                <NumericInput
-
-                  required
-                  min="1"
-                  max={collectingVoucher.balance}
-                  value={collectingVoucher.amount}
-                  onWheel={(e) => (e.target as HTMLElement).blur()}
-                  onChange={(e) =>
-                    setCollectingVoucher((prev) => (prev ? { ...prev, amount: Number(e.target.value) } : null))
-                  }
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Payment Mode:</label>
-                  <select
-                    value={collectingVoucher.mode}
-                    onChange={(e) =>
-                      setCollectingVoucher((prev) =>
-                        prev ? { ...prev, mode: e.target.value as PaymentMode } : null
-                      )
-                    }
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none cursor-pointer"
-                  >
-                    {PAYMENT_MODES.map((m) => (
-                      <option key={m} value={m}>
-                        {paymentModeText(m)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Date:</label>
-                  <input
-                    type="date"
-                    value={collectingVoucher.date}
-                    onChange={(e) =>
-                      setCollectingVoucher((prev) => (prev ? { ...prev, date: e.target.value } : null))
-                    }
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Reference / Cheque # (Optional):</label>
-                <input
-                  type="text"
-                  value={collectingVoucher.refNo}
-                  onChange={(e) =>
-                    setCollectingVoucher((prev) => (prev ? { ...prev, refNo: e.target.value } : null))
-                  }
-                  placeholder="e.g. Deposit Slip #12345"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setCollectingVoucher(null)}
-                  className="px-3.5 py-2 border border-slate-200 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={financialSaving}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition shadow-xs cursor-pointer disabled:opacity-50"
-                >
-                  {financialSaving ? 'Saving…' : 'Record Payment'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
 
       {/* UNLOCK CONFIRMATION DIALOG (ADMIN ONLY) */}

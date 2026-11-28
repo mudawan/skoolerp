@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS bank_statement_transactions (
   balance NUMERIC(16,2),
   raw JSONB NOT NULL DEFAULT '{}'::jsonb,
   status VARCHAR(16) NOT NULL DEFAULT 'pending'
-    CHECK (status IN ('pending','assigned','applied','ignored','duplicate')),
+    CHECK (status IN ('pending','assigned','applied','ignored','duplicate','deposit')),
   duplicate_of VARCHAR(64),
   student_id VARCHAR(64),
   assigned_by VARCHAR(64),
@@ -98,6 +98,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_statement_fragment ON bank_statement_f
 CREATE INDEX IF NOT EXISTS idx_bank_statement_fragment_lookup ON bank_statement_fragments (institution_id, fragment);
 CREATE INDEX IF NOT EXISTS idx_bank_statement_fragment_trgm ON bank_statement_fragments USING GIN (fragment gin_trgm_ops);
 
+-- A bank credit that is one deposit of the school cashier's cash: it covers the SchoolCashier payments of one collection date.
+-- A payment can be part of one deposit only. Nothing is posted by this link: the payments already exist.
+CREATE TABLE IF NOT EXISTS bank_statement_deposit_links (
+  institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
+  bank_txn_id VARCHAR(64) NOT NULL REFERENCES bank_statement_transactions(id) ON DELETE CASCADE,
+  payment_txn_id VARCHAR(64) NOT NULL,
+  linked_by VARCHAR(64),
+  linked_by_name VARCHAR(255),
+  linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (institution_id, payment_txn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bs_deposit_links_bank ON bank_statement_deposit_links (institution_id, bank_txn_id);
+
 -- Append-only history of every assignment decision.
 CREATE TABLE IF NOT EXISTS bank_statement_events (
   id BIGSERIAL PRIMARY KEY,
@@ -122,6 +135,16 @@ export interface SchemaRunner {
 
 let ready = false;
 
+/** Receipts posted from a statement carry source = 'bank' (shown as "Bank Statement"). Tags the ones posted before that existed. Safe to repeat. */
+export async function backfillCollectionSource(db: SchemaRunner): Promise<void> {
+  await db.query(`
+    ALTER TABLE collections ADD COLUMN IF NOT EXISTS source VARCHAR(16);
+    CREATE INDEX IF NOT EXISTS idx_bst_collection ON bank_statement_transactions (collection_id) WHERE collection_id IS NOT NULL;
+    UPDATE collections SET source = 'bank'
+     WHERE source IS NULL AND id IN (SELECT collection_id FROM bank_statement_transactions WHERE collection_id IS NOT NULL);
+  `);
+}
+
 export async function ensureBankStatementSchema(db: SchemaRunner): Promise<void> {
   if (ready) return;
   // pg_trgm is created by the main schema; repeating it is harmless and lets this run standalone.
@@ -137,16 +160,34 @@ export async function ensureBankStatementSchema(db: SchemaRunner): Promise<void>
       END IF;
     END $$;
   `);
+  // Databases created before the 'deposit' status: widen the status check once.
+  await db.query(`
+    DO $$ DECLARE c text; BEGIN
+      IF to_regclass('bank_statement_transactions') IS NOT NULL THEN
+        SELECT conname INTO c FROM pg_constraint
+         WHERE conrelid = 'bank_statement_transactions'::regclass AND contype = 'c'
+           AND pg_get_constraintdef(oid) LIKE '%''ignored''%' AND pg_get_constraintdef(oid) NOT LIKE '%''deposit''%';
+        IF c IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE bank_statement_transactions DROP CONSTRAINT %I', c);
+          ALTER TABLE bank_statement_transactions ADD CONSTRAINT bank_statement_transactions_status_check
+            CHECK (status IN ('pending','assigned','applied','ignored','duplicate','deposit'));
+        END IF;
+      END IF;
+    END $$;
+  `);
   await db.query(BANK_STATEMENT_SCHEMA_SQL);
   await db.query(`
     DELETE FROM bank_statement_files f WHERE NOT EXISTS (SELECT 1 FROM bank_statement_uploads u WHERE u.file_id = f.id);
     CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_statement_upload_hash ON bank_statement_uploads (institution_id, file_hash) WHERE parse_status = 'parsed';
     CREATE INDEX IF NOT EXISTS idx_bank_statement_fragment_source ON bank_statement_fragments (source_txn_id);
   `);
+  await backfillCollectionSource(db);
   await db.query(`
     ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS dues_amount NUMERIC(14,2);
     ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS fine_amount NUMERIC(14,2);
     ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(16) CHECK (payment_mode IN ('BankDeposit','OnlineTransfer','SchoolCashier'));
+    ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS matched_via VARCHAR(8);
+    ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS matched_voucher_no VARCHAR(64);
   `);
   ready = true;
 }

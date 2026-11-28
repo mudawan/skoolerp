@@ -7,6 +7,7 @@ import { receivePayments } from '../collections-core';
 import { isPermissionAllowed } from '../../src/utils/permissions';
 import { ensureBankStatementSchema } from './schema';
 import { listAdapters } from './adapters/registry';
+import { confirmCashierDeposit, depositCandidates, undepositedCashierCash, undoCashierDeposit } from './cashier-deposits';
 import {
   HttpError,
   applyAssigned,
@@ -22,6 +23,7 @@ import {
   reopenTransaction,
   setPaymentMode,
   suggestionsForTransaction,
+  scanLookupForTransaction,
   suggestionsForUpload,
   unassignStudent,
   unignoreTransaction,
@@ -173,13 +175,18 @@ export async function registerBankStatementRoutes(app: express.Express, d: BankS
     res.json({ success: true, suggestions: await suggestionsForTransaction(baseDeps, inst(req), req.params.id, q) });
   }));
 
+  app.get('/api/bank-statements/transactions/:id/scan', auth, wrap(async (req, res) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    res.json({ success: true, result: await scanLookupForTransaction(baseDeps, inst(req), req.params.id, code) });
+  }));
+
   app.put('/api/bank-statements/transactions/:id/assign', auth, wrap(async (req, res) => {
     const studentId = req.body?.studentId;
     if (typeof studentId !== 'string' || !studentId) throw new HttpError(400, 'Choose a student.');
     const split = (req.body?.duesAmount !== undefined && req.body?.fineAmount !== undefined)
       ? { duesAmount: Number(req.body.duesAmount), fineAmount: Number(req.body.fineAmount) }
       : undefined;
-    res.json({ success: true, transaction: await assignStudent(baseDeps, inst(req), actorOf(req), req.params.id, studentId, split) });
+    res.json({ success: true, transaction: await assignStudent(baseDeps, inst(req), actorOf(req), req.params.id, studentId, split, typeof req.body?.scannedVoucherNo === 'string' ? req.body.scannedVoucherNo : undefined) });
   }));
 
   app.patch('/api/bank-statements/transactions/:id/split', auth, wrap(async (req, res) => {
@@ -208,6 +215,24 @@ export async function registerBankStatementRoutes(app: express.Express, d: BankS
 
   app.post('/api/bank-statements/transactions/:id/unignore', auth, wrap(async (req, res) => {
     res.json({ success: true, transaction: await unignoreTransaction(baseDeps, inst(req), actorOf(req), req.params.id) });
+  }));
+
+  app.get('/api/bank-statements/transactions/:id/deposit-candidates', auth, wrap(async (req, res) => {
+    const days = req.query.days ? parseInt(String(req.query.days), 10) : undefined;
+    res.json({ success: true, groups: await depositCandidates(pool, inst(req), req.params.id, { days }) });
+  }));
+
+  app.post('/api/bank-statements/transactions/:id/deposit', auth, wrap(async (req, res) => {
+    const date = typeof req.body?.date === 'string' ? req.body.date : '';
+    res.json({ success: true, transaction: await confirmCashierDeposit(baseDeps, inst(req), actorOf(req), req.params.id, date) });
+  }));
+
+  app.delete('/api/bank-statements/transactions/:id/deposit', auth, wrap(async (req, res) => {
+    res.json({ success: true, transaction: await undoCashierDeposit(baseDeps, inst(req), actorOf(req), req.params.id) });
+  }));
+
+  app.get('/api/bank-statements/cashier-undeposited', auth, wrap(async (req, res) => {
+    res.json({ success: true, undeposited: await undepositedCashierCash(pool, inst(req)) });
   }));
 
   app.post('/api/bank-statements/transactions/:id/reopen', auth, wrap(async (req, res) => {

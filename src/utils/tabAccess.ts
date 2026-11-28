@@ -44,6 +44,22 @@ export function isTabAllowedFor(
         );
       case 'transport':
         return hasPermission('transport.view');
+      case 'attendance':
+        return hasPermission('attendance.mark') || hasPermission('attendance.view');
+      case 'attendanceDay':
+        return (
+          hasPermission('attendance.mark') ||
+          hasPermission('attendance.view') ||
+          hasPermission('attendance.report') ||
+          hasPermission('attendance.manage')
+        );
+      case 'attendanceRegister':
+      case 'attendanceAbsentees':
+      case 'attendanceTrends':
+      case 'attendanceStatement':
+        return hasPermission('attendance.report') || hasPermission('attendance.manage');
+      case 'attendanceCalendar':
+        return hasPermission('attendance.manage');
       case 'reports':
         return hasPermission('fees.report');
       case 'audit':

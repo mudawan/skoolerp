@@ -1,3 +1,4 @@
+import { FLEX_LABEL_MAX_LENGTH } from '../utils/voucherTheme';
 import { SortableTh } from './SortableTh';
 import { RecordsPerPageSelector } from './RecordsPerPageSelector';
 import { CSV_STUDENT_NAME, CSV_CLASS } from '../utils/csvHeaders';
@@ -19,7 +20,7 @@ import {
   VoucherCopyType,
   VoucherDeletionResolution,
 } from '../types';
-import { formatCurrency, formatMonthName, getMonthPickerWindow, mergeWithDataMonths, getCurrencyCode, shouldStoreTemplateRow } from '../utils/feeMath';
+import { formatCurrency, formatMonthName, getMonthPickerWindow, mergeWithDataMonths, getCurrencyCode, shouldStoreTemplateRow, STUDENT_TEMPLATE_KINDS } from '../utils/feeMath';
 import { parseCsvLine, detectCsvDelimiter } from '../utils/csv';
 import { mapTemplateCsvHeader, TEMPLATE_CSV } from '../utils/csvHeaders';
 import { ConfirmModal } from './ConfirmModal';
@@ -648,7 +649,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const dueDayDropdownRef = useRef<HTMLDivElement>(null);
 
   const selectedStudent = useMemo(
-    () => students.find((s) => s.id === selectedStudentId),
+    // Only an active student can be loaded and edited here.
+    () => students.find((s) => s.id === selectedStudentId && s.status === 'Active'),
     [students, selectedStudentId]
   );
   const selectedStudentClass = useMemo(
@@ -824,9 +826,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const sClass = classes.find((c) => c.id === selectedStudent.classId);
 
     const items = rosterState.map((r) => {
-      const own = stuMonthTpl(r.kind) ?? (isAll ? stuAllTpl(r.kind) : undefined);
+      // The discount is the student's profile value, never a template override (an old stored row is ignored).
+      const own = r.kind === 'Discount' ? undefined : stuMonthTpl(r.kind) ?? (isAll ? stuAllTpl(r.kind) : undefined);
       // What the row would be with no override of its own: student all-months, then class, then the base value.
-      const inheritedTpl = (isAll ? undefined : stuAllTpl(r.kind)) ?? clsMonthTpl(r.kind) ?? clsAllTpl(r.kind);
+      const inheritedTpl =
+        r.kind === 'Discount' ? undefined : (isAll ? undefined : stuAllTpl(r.kind)) ?? clsMonthTpl(r.kind) ?? clsAllTpl(r.kind);
       const baseAmount =
         r.kind === 'Tuition'
           ? sClass?.monthlyFee || 0
@@ -880,7 +884,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const saveClassRoster = async () => {
     if (!selectedClassId || !selectedClass) return;
 
-    const itemsToSave = classRosterState.filter(shouldStoreTemplateRow).map((item, idx) => {
+    const itemsToSave = classRosterState.filter((i) => i.kind !== 'Discount').filter(shouldStoreTemplateRow).map((item, idx) => {
       const globalItem = rosterState.find((r) => r.kind === item.kind);
       return {
         kind: item.kind,
@@ -939,7 +943,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const saveStudentRoster = async () => {
     if (!selectedStudentId || !selectedStudent) return;
 
-    const itemsToSave = studentRosterState.filter(shouldStoreTemplateRow).map((item, idx) => {
+    const itemsToSave = studentRosterState.filter((i) => STUDENT_TEMPLATE_KINDS.includes(i.kind)).filter(shouldStoreTemplateRow).map((item, idx) => {
       const globalItem = rosterState.find((r) => r.kind === item.kind);
       return {
         kind: item.kind,
@@ -1139,11 +1143,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Search filter for student dropdown
   const filteredStudents = useMemo(() => {
+    const activeStudents = students.filter((s) => s.status === 'Active');
     if (!studentSearchQuery.trim()) {
-      return students.slice(0, 25);
+      return activeStudents.slice(0, 25);
     }
     const q = studentSearchQuery.toLowerCase();
-    return students
+    return activeStudents
       .filter((s) => {
         const sClass = classes.find((c) => c.id === s.classId);
         return (
@@ -1552,10 +1557,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const flex4Amount = parseNum(cellAt(flex4ValueIdx));
       const flex4Label = rawF4Label || globalFlex4;
 
-      const isValid = !!matchedStudent;
-      const validationError = isValid
-        ? undefined
-        : `Student with Reg # "${rawId}" not found in students directory.`;
+      const longLabel = [rawF1Label, rawF2Label, rawF3Label, rawF4Label].find((l) => l.length > FLEX_LABEL_MAX_LENGTH);
+      const isValid = !!matchedStudent && !longLabel;
+      const validationError = !matchedStudent
+        ? `Student with Reg # "${rawId}" not found in students directory.`
+        : longLabel
+        ? `Flex label "${longLabel.slice(0, 20)}…" is longer than ${FLEX_LABEL_MAX_LENGTH} characters.`
+        : undefined;
 
       const totalOverrideAmount =
         fineAmount + flex1Amount + flex2Amount + flex3Amount + flex4Amount;
@@ -1736,7 +1744,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           effectiveTemplateMonth === 'all'
             ? !t.month || t.month === 'all'
             : t.month === effectiveTemplateMonth;
-        return matchMonth && !['Fine', 'Flex1', 'Flex2', 'Flex3', 'Flex4'].includes(t.kind);
+        return matchMonth && false; // student templates hold only Flex1-4 and Fine; nothing else is carried over
       });
 
       const items: Array<{
@@ -3106,6 +3114,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </td>
                           <td className="p-3">
                             {isFlexField ? (
+                              <div>
                               <input
                                 type="text"
                                 value={currentLabel}
@@ -3120,8 +3129,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 }}
                                 placeholder={isInputDisabled ? '-' : spec.defaultLabel}
                                 disabled={isInputDisabled}
+                                maxLength={FLEX_LABEL_MAX_LENGTH}
                                 className="w-full max-w-xs p-2 bg-slate-50 border border-slate-200 focus:border-teal-500 focus:bg-white rounded-lg font-bold text-slate-900 transition text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                               />
+                              {!isInputDisabled && (
+                                <span className="block text-[10px] text-slate-400 mt-0.5">
+                                  {currentLabel.length}/{FLEX_LABEL_MAX_LENGTH} characters (fits the voucher)
+                                </span>
+                              )}
+                              </div>
                             ) : (
                               <span className="font-bold text-slate-900 block text-xs">
                                 {currentLabel}
@@ -3712,6 +3728,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               <div className="inline-flex items-center gap-2">
                                 <button
                                   type="button"
+                                  disabled={item.student?.status !== 'Active'}
+                                  title={item.student?.status !== 'Active' ? 'Only active students can be edited' : undefined}
                                   onClick={() => {
                                     requestTransition({
                                       kind: 'scope',
@@ -3730,7 +3748,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       },
                                     });
                                   }}
-                                  className="px-2.5 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition cursor-pointer"
+                                  className="px-2.5 py-1 text-xs font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-teal-50"
                                 >
                                   Edit in Table
                                 </button>

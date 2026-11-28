@@ -1,73 +1,66 @@
-import React from 'react';
-import type { PaymentMode } from '../../utils/paymentMode';
-import { FeeVoucher, Student, VoucherItem } from '../../types';
+import React, { useEffect, useRef } from 'react';
+import { PAYMENT_MODES, paymentModeText, type PaymentMode } from '../../utils/paymentMode';
 import { formatCurrency, formatMonthName, getEffectiveMultiple, roundUpToMultiple, getCurrencyCode } from '../../utils/feeMath';
 import { useApp } from '../../context/AppContext';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
+import type { CollectPaymentApi } from '../../hooks/useCollectPayment';
 import { VoucherParticularsEditor } from '../VoucherParticularsEditor';
+import { hasBlankFlexLabel } from '../../utils/voucherTheme';
 import { DatePicker } from '../DatePicker';
 import { StudentAvatar } from '../StudentAvatar';
-import { Coins, Info, Receipt, X } from 'lucide-react';
+import { Coins, Info, Receipt, Search, X } from 'lucide-react';
 import { NumericInput } from '../NumericInput';
 
 export type CollectMode = PaymentMode;
 
 interface CollectPaymentModalProps {
-  voucher: FeeVoucher;
-  students: Student[];
-  items: VoucherItem[];
-  setItems: (items: VoucherItem[]) => void;
-  amount: number | string;
-  setAmount: (v: number | string) => void;
-  mode: CollectMode;
-  setMode: (m: CollectMode) => void;
-  refNo: string;
-  setRefNo: (v: string) => void;
-  notes: string;
-  setNotes: (v: string) => void;
-  date: string;
-  setDate: (v: string) => void;
+  collect: CollectPaymentApi;
+  /** Voucher search shown in the header while no voucher is chosen (Collections screen). */
+  picker?: React.ReactNode;
+  /** Show the picker even though a voucher is chosen (the operator is switching vouchers). */
+  showPicker?: boolean;
+  /** Called instead of closing when Esc/close is pressed while the picker is open. */
+  onRequestClose?: () => boolean | void;
+  /** Shows a "Change Voucher" button beside the student (Collections screen). */
+  onChangeVoucher?: () => void;
   themeColor?: string;
-  dynamicNetDue: number;
-  dynamicRemaining: number;
-  roundingEnabled: boolean;
-  roundingMultiple: number;
-  onSaveLineItems: () => void;
-  onSubmit: (e: React.FormEvent) => void;
-  onClose: () => void;
 }
 
-export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
-  voucher,
-  students,
-  items,
-  setItems,
-  amount,
-  setAmount,
-  mode,
-  setMode,
-  refNo,
-  setRefNo,
-  notes,
-  setNotes,
-  date,
-  setDate,
-  themeColor,
-  dynamicNetDue,
-  dynamicRemaining,
-  roundingEnabled,
-  roundingMultiple,
-  onSaveLineItems,
-  onSubmit,
-  onClose,
-}) => {
-  const { classes, financialSaving } = useApp();
-  const student = students.find((s) => s.id === voucher.studentId);
-  const studentClass = classes.find(
-    (c) => c.id === voucher.classId || c.id === student?.classId
-  );
+export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({ collect, picker, showPicker, onRequestClose, onChangeVoucher, themeColor }) => {
+  const {
+    voucher, items, setItems, amount, setAmount, mode, setMode, refNo, setRefNo, notes, setNotes, date, setDate,
+    dynamicNetDue, dynamicRemaining, roundingEnabled, roundingMultiple,
+    saveLineItems: onSaveLineItems, submit: onSubmit, close: onClose,
+  } = collect;
+  const { classes, financialSaving, students } = useApp();
+  const student = voucher ? students.find((s) => s.id === voucher.studentId) : undefined;
+  const studentClass = voucher
+    ? classes.find((c) => c.id === voucher.classId || c.id === student?.classId)
+    : undefined;
+  const choosingVoucher = !voucher || !!showPicker;
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // One Esc closes this modal only (the picker's own dropdown gets the first Esc).
+  useEscapeKey(() => {
+    if (onRequestClose && onRequestClose() === true) return;
+    onClose();
+  }, true, 50);
+
+  // Keyboard-first: the caret starts in the voucher search, then moves to the amount once a voucher is chosen.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const target = choosingVoucher
+        ? root.querySelector<HTMLInputElement>('input[data-collect-picker]')
+        : root.querySelector<HTMLInputElement>('input[data-collect-amount]');
+      target?.focus();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [choosingVoucher, voucher?.id]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+    <div ref={rootRef} className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl max-w-4xl w-full p-3 sm:p-5 shadow-2xl space-y-3 my-auto animate-in fade-in duration-200 border border-slate-200/80 max-h-[calc(100vh-1.5rem)] sm:max-h-[calc(100vh-2.5rem)] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-2.5 shrink-0">
@@ -77,7 +70,9 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">Collect Payment</h3>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">Record Fee Collection</h3>
+                {voucher && (
+                  <>
                 <span className="font-mono font-bold text-[11px] sm:text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">
                   {voucher.voucherNo}
                 </span>
@@ -92,6 +87,8 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                 >
                   {voucher.status}
                 </span>
+                  </>
+                )}
               </div>
               <p className="text-[10px] sm:text-[11px] text-slate-500 truncate hidden xs:block">
                 Collect full, remaining, or partial fee payments directly
@@ -108,7 +105,11 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
           </button>
         </div>
 
-        {/* Student & Balance Ribbon in Header */}
+        {picker && choosingVoucher ? (
+          picker
+        ) : (
+          voucher && (
+            <>
         <div className="bg-slate-50/90 rounded-xl p-2.5 sm:px-3 sm:py-2 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 shrink-0">
           {/* Student Info */}
           <div className="flex items-center gap-2.5 min-w-0">
@@ -122,6 +123,17 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                 <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
                   {student?.name || 'Unknown Student'}
                 </h4>
+                {onChangeVoucher && (
+                  <button
+                    type="button"
+                    onClick={onChangeVoucher}
+                    className="text-[10px] font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200/80 px-1.5 py-0.5 rounded cursor-pointer transition inline-flex items-center gap-1 shrink-0"
+                    title="Choose a different voucher"
+                  >
+                    <Search className="w-2.5 h-2.5" />
+                    Change Voucher
+                  </button>
+                )}
               </div>
               <p className="text-[10px] sm:text-[11px] text-slate-500 font-mono flex items-center gap-1 sm:gap-1.5 flex-wrap">
                 <span className="font-semibold">{voucher.voucherNo}</span>
@@ -172,10 +184,15 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
           </div>
         </div>
 
+            </>
+          )
+        )}
+
         {/* Main Content Grid: Left & Right Panes */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-3.5 items-stretch overflow-y-auto flex-1 min-h-0 pr-0.5">
           {/* Left Pane: Particulars Editor */}
           <div className="lg:col-span-6 flex flex-col min-h-[220px] lg:h-full lg:min-h-0 w-full">
+            {voucher ? (
             <VoucherParticularsEditor
               compact={true}
               items={items}
@@ -208,6 +225,17 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
               amountPaid={voucher.amountPaid}
               studentId={voucher.studentId}
             />
+            ) : (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-6 text-center flex flex-col items-center justify-center h-full min-h-[160px]">
+            <div className="p-2.5 bg-white text-slate-400 rounded-full mb-2 border border-slate-200 shadow-2xs">
+              <Receipt className="w-4 h-4 text-teal-600" />
+            </div>
+            <div className="font-bold text-slate-700 text-xs mb-1">Fee Heads &amp; Breakdown</div>
+            <p className="text-[11px] text-slate-500 max-w-xs">
+              Select a fee voucher in the header above to review, customize, and save particulars.
+            </p>
+          </div>
+            )}
           </div>
 
           {/* Right Pane: Collection Form */}
@@ -219,13 +247,22 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                   <Coins className="w-3.5 h-3.5 text-emerald-600" />
                   <span className="font-bold text-xs text-slate-800">Collection & Payment Details</span>
                 </div>
-                <span className="text-[10px] font-medium text-slate-500 font-mono">
-                  {formatMonthName(voucher.month)}
-                </span>
+                {voucher && (
+                  <span className="text-[10px] font-medium text-slate-500 font-mono">
+                    {formatMonthName(voucher.month)}
+                  </span>
+                )}
               </div>
 
               {/* Form Content */}
-              <form onSubmit={onSubmit} className="flex flex-col justify-between flex-1 min-h-0 text-xs">
+              <form
+                onSubmit={onSubmit}
+                onKeyDown={(e) => {
+                  // Enter records (as Confirm & Post does); a held-down key must not.
+                  if (e.key === 'Enter' && e.repeat) e.preventDefault();
+                }}
+                className="flex flex-col justify-between flex-1 min-h-0 text-xs"
+              >
                 <div className="p-3 sm:p-3.5 overflow-y-auto flex-1 space-y-2.5 bg-slate-50/40">
                   {/* Amount Section */}
                   <div>
@@ -260,13 +297,15 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                         step="1"
                         required
                         min="1"
+                        data-collect-amount
+                        disabled={!voucher}
                         value={amount}
                         onWheel={(e) => (e.target as HTMLElement).blur()}
                         onChange={(e) =>
                           setAmount(e.target.value === '' ? '' : Number(e.target.value))
                         }
                         className="w-full h-[38px] pl-12 pr-3 bg-white border border-slate-200 rounded-lg font-bold text-sm text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-                        placeholder="Enter Amount"
+                        placeholder={voucher ? 'Enter Amount' : 'Select voucher first'}
                       />
                     </div>
 
@@ -316,12 +355,15 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                       </label>
                       <select
                         value={mode}
+                        disabled={!voucher}
                         onChange={(e) => setMode(e.target.value as CollectMode)}
                         className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg font-semibold text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                       >
-                        <option value="SchoolCashier">School Cashier</option>
-                        <option value="BankDeposit">Bank Deposit</option>
-                        <option value="OnlineTransfer">Online Transfer</option>
+                        {PAYMENT_MODES.map((m) => (
+                          <option key={m} value={m}>
+                            {paymentModeText(m)}
+                          </option>
+                        ))}
                       </select>
                     </div>
 
@@ -331,6 +373,7 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                       </label>
                       <DatePicker
                         value={date}
+                        disabled={!voucher}
                         required
                         themeColor={themeColor || 'teal'}
                         onChange={(newDate) => setDate(newDate)}
@@ -351,6 +394,7 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                         type="text"
                         placeholder="e.g. TXN-988471"
                         value={refNo}
+                        disabled={!voucher}
                         onChange={(e) => setRefNo(e.target.value)}
                         className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                       />
@@ -364,6 +408,7 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                         type="text"
                         placeholder="Optional receipt notes"
                         value={notes}
+                        disabled={!voucher}
                         onChange={(e) => setNotes(e.target.value)}
                         className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                       />
@@ -382,7 +427,8 @@ export const CollectPaymentModal: React.FC<CollectPaymentModalProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={Number(amount) <= 0 || financialSaving}
+                    disabled={!voucher || Number(amount) <= 0 || financialSaving || hasBlankFlexLabel(items)}
+                    title={hasBlankFlexLabel(items) ? 'Enter a name for every fee head first' : undefined}
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs transition cursor-pointer text-xs disabled:opacity-40 flex items-center gap-1.5"
                   >
                     <Receipt className="w-3.5 h-3.5" />

@@ -1,3 +1,4 @@
+import type { ScannedVoucherInfo } from '../utils/scanCollect';
 import { Institution, OperatorInvite, ServerInvite, User } from '../types';
 
 export interface ApiHealthResponse {
@@ -48,12 +49,19 @@ let remoteUpdateListeners: ((data: any) => void)[] = [];
 let eventSource: EventSource | null = null;
 
 let actionLockDepth = 0;
+// A remote change arrived while a local save was running and was put off.
+let remoteChangeDeferred = false;
 
 export function setActionLockActive(active: boolean) {
   if (active) {
     actionLockDepth++;
   } else {
     actionLockDepth = Math.max(0, actionLockDepth - 1);
+    if (actionLockDepth === 0 && remoteChangeDeferred) {
+      remoteChangeDeferred = false;
+      // Apply what was put off as soon as the local save is finished.
+      setTimeout(() => void checkRevisionNow(), 300);
+    }
   }
 }
 
@@ -212,6 +220,7 @@ export async function fetchServerState(instId?: string): Promise<ApiStateRespons
       bankAccountsRes,
       historyRes,
       lockedMonthsRes,
+      writeOffsRes,
       meRes,
       usersRes,
     ] = await Promise.all([
@@ -232,6 +241,8 @@ export async function fetchServerState(instId?: string): Promise<ApiStateRespons
       safeJson(fetch('/api/bank-accounts', { headers }), { items: [] }, 'bank accounts'),
       safeJson(fetch('/api/student-account-history', { headers }), { entries: [] }, 'account history'),
       safeJson(fetch('/api/locked-months', { headers }), { months: [] }, 'closed months'),
+      // Degrades gracefully (no label): an older server without the endpoint just shows no write-offs.
+      safeJson(fetch('/api/write-offs', { headers }), []),
       safeJson(fetch('/api/auth/me', { headers }), {}, 'institute details'),
       // Users list requires users.manage; a caller without it gets a 403,
       // which safeJson turns into {} — applyServerState only overwrites
@@ -275,6 +286,7 @@ export async function fetchServerState(instId?: string): Promise<ApiStateRespons
       studentAccountHistory: historyRes.entries || [],
       lockedMonths: lockedMonthsRes.months || [],
       lockedMonthDetails: lockedMonthsRes.details || [],
+      writeOffs: Array.isArray(writeOffsRes) ? writeOffsRes : [],
     };
 
     if (institution) {
@@ -389,6 +401,9 @@ export async function apiUpdateInstituteSettings(settings: Record<string, any>):
   }
 }
 
+/** Compares this tab's revision with the server's and reloads if it is behind. Set once live sync starts. */
+export let checkRevisionNow: () => Promise<void> = async () => {};
+
 /**
  * Connects to live SSE stream for instant multi-user synchronization
  */
@@ -412,8 +427,11 @@ export function initLiveRealtimeSync(instId?: string): () => void {
     eventSource = new EventSource(url);
 
     eventSource.onopen = () => {
+      const wasDown = !isConnected;
       isConnected = true;
       notifyStatus();
+      // Changes made while the live connection was down were never announced to this tab.
+      if (wasDown) void checkRevisionNow();
     };
 
     eventSource.onmessage = async (e) => {
@@ -437,6 +455,7 @@ export function initLiveRealtimeSync(instId?: string): () => void {
           if (msg.originClientId !== CLIENT_ID && (!msg.institutionId || msg.institutionId === targetId)) {
             if (isActionLockActive()) {
               // Defer applying remote state while local transactional action lock is in progress
+              remoteChangeDeferred = true;
               return;
             }
             if (msg.revision) currentRevision = msg.revision;
@@ -476,7 +495,7 @@ export function initLiveRealtimeSync(instId?: string): () => void {
 
   connect();
 
-  const pollInterval = setInterval(async () => {
+  const checkNow = async () => {
     try {
       const res = await fetch(`/api/revision?institutionId=${encodeURIComponent(targetId)}`, {
         headers: { 'x-institution-id': targetId },
@@ -485,6 +504,7 @@ export function initLiveRealtimeSync(instId?: string): () => void {
         const data = await res.json();
         if (data.revision && data.revision > currentRevision) {
           if (isActionLockActive()) {
+            remoteChangeDeferred = true;
             return;
           }
           currentRevision = data.revision;
@@ -497,10 +517,25 @@ export function initLiveRealtimeSync(instId?: string): () => void {
     } catch {
       // Offline
     }
-  }, 20000);
+  };
+  checkRevisionNow = checkNow;
+
+  const pollInterval = setInterval(checkNow, 20000);
+
+  // A tab that was hidden or asleep catches up the moment it is looked at again.
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') void checkNow();
+  };
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('focus', onVisible);
+  window.addEventListener('online', onVisible);
 
   return () => {
     clearInterval(pollInterval);
+    document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('focus', onVisible);
+    window.removeEventListener('online', onVisible);
+    checkRevisionNow = async () => {};
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (eventSource) {
       eventSource.close();
@@ -809,6 +844,21 @@ export async function apiGenerateVouchers(
   }
 }
 
+/** Asks the server whether a scanned voucher number may take a payment (the one rule set shared by every scan screen). */
+export async function apiScanVoucher(
+  code: string
+): Promise<{ success: boolean; result?: { ok: true; voucher: ScannedVoucherInfo } | { ok: false; reason: string }; error?: string }> {
+  if (!isConnected) return { success: false, error: 'Database is currently offline. Scanning is unavailable until the connection is restored.' };
+  try {
+    const res = await fetch(`/api/vouchers/scan?code=${encodeURIComponent(code)}`, {
+      headers: { 'x-client-id': CLIENT_ID, ...instHeaders() },
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network request failed' };
+  }
+}
+
 export async function apiReceiveCollection(params: {
   collectionId?: string;
   payments: {
@@ -931,6 +981,32 @@ export async function apiUndoCarryForwardBatch(params: { voucherIds: string[] })
   }
 }
 
+async function postWriteOff(url: string, body: any): Promise<{ success: boolean; writeOff?: any; updatedVouchers?: any[]; error?: string }> {
+  if (!isConnected) {
+    return { success: false, error: 'Database is currently offline. Write-offs are blocked until connection to PostgreSQL is restored.' };
+  }
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-client-id': CLIENT_ID, ...instHeaders() },
+      body: JSON.stringify(body),
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network request failed' };
+  }
+}
+
+/** Writes off a student's whole running outstanding (server re-checks the amount under lock). */
+export function apiWriteOffStudent(studentId: string, params: { expectedAmount: number; reason: string; month: string; date: string }) {
+  return postWriteOff(`/api/students/${encodeURIComponent(studentId)}/write-off`, params);
+}
+
+/** Reverses a write-off, restoring the vouchers to their exact earlier state. */
+export function apiReverseWriteOff(writeOffId: string, params: { reason: string }) {
+  return postWriteOff(`/api/write-offs/${encodeURIComponent(writeOffId)}/reverse`, params);
+}
+
 /**
  * Persists a targeted set of voucher/transaction/collection changes the
  * client has already computed (voucher deletion with cascade/auto-heal,
@@ -946,7 +1022,7 @@ export async function apiVoucherBatchUpdate(params: {
   newCollections?: any[];
   collectionUpdates?: { id: string; totalAmount: number; transactionCount: number }[];
   deleteCollectionIds?: string[];
-}): Promise<{ success: boolean; revision?: number; vouchers?: { id: string; voucherNo: string }[]; error?: string }> {
+}): Promise<{ success: boolean; revision?: number; vouchers?: { id: string; voucherNo: string }[]; bankCreditsReturned?: number; error?: string }> {
   if (!isConnected) {
     return {
       success: false,
@@ -1246,3 +1322,44 @@ export async function apiCommitBatch(
   }
 }
 
+
+// ---- Daily attendance (fetched per class / date / month, not part of the main state load) ----
+async function attendanceCall<T = any>(method: string, path: string, body?: any): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...getApiHeaders() },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.success === false) throw new Error(data?.error || `Request failed (HTTP ${res.status}).`);
+  return data as T;
+}
+const qs = (o: Record<string, string | undefined>) =>
+  Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v as string)}`).join('&');
+
+export const attendanceApi = {
+  classes: () => attendanceCall<{ id: string; name: string; activeStudents: number }[]>('GET', '/api/attendance/classes'),
+  sheet: (classId: string, date: string) => attendanceCall<any>('GET', `/api/attendance/sheet?${qs({ classId, date })}`),
+  save: (classId: string, date: string, marks: { studentId: string; status: string; remark?: string }[]) =>
+    attendanceCall<any>('POST', '/api/attendance/sheet', { classId, date, marks }),
+  clear: (classId: string, date: string) => attendanceCall<any>('DELETE', `/api/attendance/sheet?${qs({ classId, date })}`),
+  day: (date: string) => attendanceCall<any>('GET', `/api/attendance/day?${qs({ date })}`),
+  register: (classId: string, p: { month?: string; from?: string; to?: string }) => attendanceCall<any>('GET', `/api/attendance/register?${qs({ classId, ...p })}`),
+  summary: (p: { from: string; to: string; classId?: string; studentId?: string; streaks?: boolean }) =>
+    attendanceCall<any[]>('GET', `/api/attendance/summary?${qs({ ...p, streaks: p.streaks ? '1' : undefined } as any)}`),
+  trend: (p: { from: string; to: string; classId?: string; by: 'week' | 'month' }) => attendanceCall<any[]>('GET', `/api/attendance/trend?${qs(p as any)}`),
+  searchStudents: (q: string) => attendanceCall<any[]>('GET', `/api/attendance/students?${qs({ q })}`),
+  statement: (studentId: string, from: string, to: string) => attendanceCall<any>('GET', `/api/attendance/statement?${qs({ studentId, from, to })}`),
+  calendar: (from: string, to: string) =>
+    attendanceCall<{ today: string; startDate: string | null; offDays: number[]; holidays: { date: string; name: string; type: string }[]; workingDays: { date: string; name: string }[] }>('GET', `/api/attendance/calendar?${qs({ from, to })}`),
+  missed: (from: string, to: string) => attendanceCall<{ missed: { date: string; classId: string; className: string }[] }>('GET', `/api/attendance/missed?${qs({ from, to })}`),
+  setOffDays: (offDays: number[]) => attendanceCall<any>('PUT', '/api/attendance/settings', { offDays }),
+  setStartDate: (startDate: string | null) => attendanceCall<{ startDate: string | null }>('PUT', '/api/attendance/settings', { startDate }),
+  locks: () => attendanceCall<{ month: string; lockedByName: string; lockedAt: string }[]>('GET', '/api/attendance/locks'),
+  lockMonth: (month: string) => attendanceCall<any>('POST', '/api/attendance/locks', { month }),
+  unlockMonth: (month: string) => attendanceCall<any>('DELETE', `/api/attendance/locks/${month}`),
+  addHoliday: (from: string, to: string, name: string, type: string) => attendanceCall<any>('POST', '/api/attendance/holidays', { from, to, name, type }),
+  removeHoliday: (from: string, to?: string) => attendanceCall<any>('DELETE', `/api/attendance/holidays?${qs({ from, to })}`),
+  addWorkingDay: (date: string, name: string) => attendanceCall<any>('POST', '/api/attendance/working-days', { date, name }),
+  removeWorkingDay: (date: string) => attendanceCall<any>('DELETE', `/api/attendance/working-days/${date}`),
+};

@@ -22,6 +22,7 @@ import type { FeeVoucher } from '../../src/types';
 import { selectAdapter } from './adapters/registry';
 import { fingerprintAll, hashBuffer } from './fingerprint';
 import { extractFragments, lookupTexts, scoreHistory } from './fragments';
+import { cleanScanCode, resolveScannedVoucher } from '../voucher-scan';
 import {
   loadMonthVouchers,
   loadStudents,
@@ -63,6 +64,7 @@ export interface ReceivePaymentsFn {
       date: string;
       collectionNotes: string;
       isBulkImport: boolean;
+      source: 'bank';
     },
     hooks: {
       afterWrites: (
@@ -125,12 +127,14 @@ function mapUpload(r: any): StatementUploadSummary {
       assigned: Number(r.c_assigned || 0),
       applied: Number(r.c_applied || 0),
       ignored: Number(r.c_ignored || 0),
+      deposit: Number(r.c_deposit || 0),
     },
     amounts: {
       pending: num(r.a_pending),
       assigned: num(r.a_assigned),
       applied: num(r.a_applied),
       ignored: num(r.a_ignored),
+      deposit: num(r.a_deposit),
     },
   };
 }
@@ -167,6 +171,17 @@ function mapTx(r: any): StatementTxRow {
     appliedAt: toIso(r.applied_at),
     paymentMode: effectivePaymentMode(r),
     paymentModeGuessed: !r.paid_mode && !r.payment_mode,
+    matchedVia: r.matched_via === 'qr' ? 'qr' : null,
+    matchedVoucherNo: r.matched_via === 'qr' ? r.matched_voucher_no || null : null,
+    deposit:
+      r.status === 'deposit'
+        ? {
+            date: r.dep_date || null,
+            count: Number(r.dep_n || 0),
+            total: num(r.dep_sum),
+            broken: Number(r.dep_missing || 0) > 0 || Math.round(num(r.dep_sum) * 100) !== Math.round(num(r.amount) * 100),
+          }
+        : null,
     collectionId: r.collection_id,
     collectionNo: r.collection_no || null,
     collectionMissing: !!r.collection_missing,
@@ -181,9 +196,9 @@ function mapTx(r: any): StatementTxRow {
 const UPLOAD_SELECT = `
   SELECT u.*,
     COALESCE(c.c_pending,0) AS c_pending, COALESCE(c.c_assigned,0) AS c_assigned,
-    COALESCE(c.c_applied,0) AS c_applied, COALESCE(c.c_ignored,0) AS c_ignored,
+    COALESCE(c.c_applied,0) AS c_applied, COALESCE(c.c_ignored,0) AS c_ignored, COALESCE(c.c_deposit,0) AS c_deposit,
     COALESCE(c.a_pending,0) AS a_pending, COALESCE(c.a_assigned,0) AS a_assigned,
-    COALESCE(c.a_applied,0) AS a_applied, COALESCE(c.a_ignored,0) AS a_ignored
+    COALESCE(c.a_applied,0) AS a_applied, COALESCE(c.a_ignored,0) AS a_ignored, COALESCE(c.a_deposit,0) AS a_deposit
   FROM bank_statement_uploads u
   LEFT JOIN (
     SELECT upload_id,
@@ -191,10 +206,12 @@ const UPLOAD_SELECT = `
       COUNT(*) FILTER (WHERE status='assigned') AS c_assigned,
       COUNT(*) FILTER (WHERE status='applied') AS c_applied,
       COUNT(*) FILTER (WHERE status='ignored') AS c_ignored,
+      COUNT(*) FILTER (WHERE status='deposit') AS c_deposit,
       SUM(amount) FILTER (WHERE status='pending') AS a_pending,
       SUM(amount) FILTER (WHERE status='assigned') AS a_assigned,
       SUM(amount) FILTER (WHERE status='applied') AS a_applied,
-      SUM(amount) FILTER (WHERE status='ignored') AS a_ignored
+      SUM(amount) FILTER (WHERE status='ignored') AS a_ignored,
+      SUM(amount) FILTER (WHERE status='deposit') AS a_deposit
     FROM bank_statement_transactions WHERE institution_id = $1 GROUP BY upload_id
   ) c ON c.upload_id = u.id
   WHERE u.institution_id = $1`;
@@ -203,15 +220,22 @@ const TX_SELECT = `
   SELECT t.*, s.name AS s_name, s.reg_no AS s_reg_no, s.status AS s_status, cl.name AS class_name,
          col.collection_no AS collection_no, pt.payment_mode AS paid_mode,
          v.due_date AS v_due_date, v.late_fee_rate AS v_late_fee_rate,
-         (t.status = 'applied' AND col.id IS NULL) AS collection_missing
+         (t.status = 'applied' AND (col.id IS NULL OR (t.payment_txn_id IS NOT NULL AND pt.id IS NULL))) AS collection_missing,
+         dl.n AS dep_n, dl.d AS dep_date, dl.s AS dep_sum, dl.missing AS dep_missing
   FROM bank_statement_transactions t
+  LEFT JOIN LATERAL (
+    SELECT COUNT(*) AS n, MIN(LEFT(p.date, 10)) AS d, COALESCE(SUM(p.amount), 0) AS s, COUNT(*) FILTER (WHERE p.id IS NULL) AS missing
+      FROM bank_statement_deposit_links l
+      LEFT JOIN transactions p ON p.id = l.payment_txn_id AND p.institution_id = l.institution_id
+     WHERE t.status = 'deposit' AND l.bank_txn_id = t.id AND l.institution_id = t.institution_id
+  ) dl ON TRUE
   LEFT JOIN students s ON s.id = t.student_id AND s.institution_id = t.institution_id
   LEFT JOIN classes cl ON cl.id = s.class_id AND cl.institution_id = t.institution_id
   LEFT JOIN collections col ON col.id = t.collection_id AND col.institution_id = t.institution_id
   LEFT JOIN transactions pt ON pt.id = t.payment_txn_id AND pt.institution_id = t.institution_id
   LEFT JOIN vouchers v ON v.id = t.voucher_id AND v.institution_id = t.institution_id`;
 
-async function event(
+export async function event(
   db: Queryable,
   institutionId: string,
   actor: Actor,
@@ -222,6 +246,46 @@ async function event(
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [institutionId, e.uploadId ?? null, e.txnId ?? null, e.action, e.from ?? null, e.to ?? null, actor.id, actor.name, JSON.stringify(e.detail ?? {})]
   );
+}
+
+/**
+ * When payments/collections are removed (reversal), any bank credit that was applied through them
+ * goes back to Unallocated (pending) with the student link removed, so it can be allocated afresh.
+ * Runs inside the caller's transaction. Returns how many credits were returned.
+ */
+export async function returnCreditsOfRemovedPayments(
+  db: Queryable,
+  institutionId: string,
+  actor: Actor,
+  removed: { collectionIds?: string[]; transactionIds?: string[]; voucherIds?: string[] }
+): Promise<number> {
+  const cols = removed.collectionIds || [];
+  const txns = removed.transactionIds || [];
+  const vouchers = removed.voucherIds || [];
+  if (!cols.length && !txns.length && !vouchers.length) return 0;
+  const r = await db.query(
+    `SELECT id, upload_id, student_id, collection_id, payment_txn_id, voucher_id
+       FROM bank_statement_transactions
+      WHERE institution_id = $1 AND status = 'applied'
+        AND (collection_id = ANY($2::text[]) OR payment_txn_id = ANY($3::text[]) OR voucher_id = ANY($4::text[]))
+      FOR UPDATE`,
+    [institutionId, cols, txns, vouchers]
+  );
+  for (const t of r.rows) {
+    await db.query(
+      `UPDATE bank_statement_transactions
+          SET status='pending', student_id=NULL, assigned_by=NULL, assigned_by_name=NULL, assigned_at=NULL,
+              voucher_id=NULL, dues_amount=NULL, fine_amount=NULL, matched_via=NULL, matched_voucher_no=NULL,
+              collection_id=NULL, payment_txn_id=NULL, applied_by=NULL, applied_by_name=NULL, applied_at=NULL
+        WHERE id=$1 AND institution_id=$2`,
+      [t.id, institutionId]
+    );
+    await event(db, institutionId, actor, {
+      uploadId: t.upload_id, txnId: t.id, action: 'reopen', from: t.student_id,
+      detail: { automatic: true, reason: 'payment reversed', collectionId: t.collection_id, paymentTxnId: t.payment_txn_id, voucherId: t.voucher_id },
+    });
+  }
+  return r.rows.length;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -689,7 +753,7 @@ export async function listTransactions(
 ): Promise<StatementTxRow[]> {
   await getUpload(db, institutionId, uploadId);
   const status = opts.status || 'open';
-  const statuses = status === 'open' ? ['pending', 'assigned'] : status === 'all' ? ['pending', 'assigned', 'applied', 'ignored'] : [status];
+  const statuses = status === 'open' ? ['pending', 'assigned'] : status === 'all' ? ['pending', 'assigned', 'applied', 'ignored', 'deposit'] : [status];
   const params: any[] = [institutionId, uploadId, statuses];
   let where = `t.institution_id = $1 AND t.upload_id = $2 AND t.status = ANY($3)`;
   if (opts.q && opts.q.trim()) {
@@ -713,19 +777,19 @@ async function assertTxMonthNotLocked(db: Queryable, institutionId: string, uplo
   }
 }
 
-async function lockTx(db: Queryable, institutionId: string, txId: string) {
+export async function lockTx(db: Queryable, institutionId: string, txId: string) {
   const r = await db.query(`SELECT * FROM bank_statement_transactions WHERE id = $1 AND institution_id = $2 FOR UPDATE`, [txId, institutionId]);
   if (r.rows.length === 0) throw new HttpError(404, 'Bank transaction not found.');
   await assertTxMonthNotLocked(db, institutionId, r.rows[0].upload_id);
   return r.rows[0];
 }
 
-async function readTx(db: Queryable, institutionId: string, txId: string): Promise<StatementTxRow> {
+export async function readTx(db: Queryable, institutionId: string, txId: string): Promise<StatementTxRow> {
   const r = await db.query(`${TX_SELECT} WHERE t.id = $1 AND t.institution_id = $2`, [txId, institutionId]);
   return mapTx(r.rows[0]);
 }
 
-const EDITABLE = new Set(['pending', 'assigned']);
+export const EDITABLE = new Set(['pending', 'assigned']);
 
 /** Saves the operator's choice of how this bank credit is recorded (Bank Deposit / Online Transfer). */
 export async function setPaymentMode(deps: ServiceDeps, institutionId: string, actor: Actor, txId: string, mode: string): Promise<StatementTxRow> {
@@ -746,7 +810,9 @@ export async function assignStudent(
   actor: Actor,
   txId: string,
   studentId: string,
-  split?: { duesAmount?: number; fineAmount?: number }
+  split?: { duesAmount?: number; fineAmount?: number },
+  /** Set when the operator matched this credit by scanning a voucher QR code. It must be this student's voucher. */
+  scannedVoucherNo?: string
 ): Promise<StatementTxRow> {
   return deps.withTx(async (db) => {
     const t = await lockTx(db, institutionId, txId);
@@ -756,13 +822,21 @@ export async function assignStudent(
 
     const upload = await getUpload(db, institutionId, t.upload_id);
     const vRes = await db.query(
-      `SELECT id, due_date, late_fee_rate, net_due, amount_paid, status
+      `SELECT id, voucher_no, due_date, late_fee_rate, net_due, amount_paid, status
        FROM vouchers
        WHERE institution_id = $1 AND student_id = $2 AND month = $3 AND status <> 'Reversed'`,
       [institutionId, studentId, upload.feeMonth]
     );
     const v = vRes.rows[0] || null;
     const amount = num(t.amount);
+
+    // The QR note is only kept when the scanned voucher really is this student's voucher for the month.
+    const scanned = scannedVoucherNo ? String(scannedVoucherNo).trim() : '';
+    if (scanned && (!v || String(v.voucher_no).toLowerCase() !== scanned.toLowerCase())) {
+      throw new HttpError(409, `The scanned voucher ${scanned} does not belong to this student's voucher for ${upload.feeMonth}.`);
+    }
+    const matchedVia = scanned ? 'qr' : null;
+    const matchedVoucherNo = scanned ? String(v.voucher_no) : null;
 
     let dues = amount;
     let fine = 0;
@@ -791,9 +865,9 @@ export async function assignStudent(
     await db.query(
       `UPDATE bank_statement_transactions
        SET status='assigned', student_id=$1, assigned_by=$2, assigned_by_name=$3, assigned_at=NOW(),
-           voucher_id=$4, dues_amount=$5, fine_amount=$6
+           voucher_id=$4, dues_amount=$5, fine_amount=$6, matched_via=$9, matched_voucher_no=$10
        WHERE id=$7 AND institution_id=$8`,
-      [studentId, actor.id, actor.name, v?.id ?? null, dues, fine, txId, institutionId]
+      [studentId, actor.id, actor.name, v?.id ?? null, dues, fine, txId, institutionId, matchedVia, matchedVoucherNo]
     );
     await event(db, institutionId, actor, {
       uploadId: t.upload_id,
@@ -801,7 +875,7 @@ export async function assignStudent(
       action: 'assign',
       from: t.student_id,
       to: studentId,
-      detail: { voucherId: v?.id ?? null, duesAmount: dues, fineAmount: fine }
+      detail: { voucherId: v?.id ?? null, duesAmount: dues, fineAmount: fine, ...(matchedVia ? { matchedVia, matchedVoucherNo } : {}) }
     });
     return readTx(db, institutionId, txId);
   });
@@ -852,7 +926,7 @@ export async function unassignStudent(deps: ServiceDeps, institutionId: string, 
     await db.query(
       `UPDATE bank_statement_transactions
        SET status='pending', student_id=NULL, assigned_by=NULL, assigned_by_name=NULL, assigned_at=NULL,
-           voucher_id=NULL, dues_amount=NULL, fine_amount=NULL
+           voucher_id=NULL, dues_amount=NULL, fine_amount=NULL, matched_via=NULL, matched_voucher_no=NULL
        WHERE id=$1 AND institution_id=$2`,
       [txId, institutionId]
     );
@@ -918,7 +992,7 @@ export async function reopenTransaction(deps: ServiceDeps, institutionId: string
 // ---------------------------------------------------------------------------------------------
 
 /** Top suggestions for every open transaction of an upload (one fragment lookup for the whole batch). */
-export async function suggestionsForUpload(db: Queryable, institutionId: string, uploadId: string, limit = 3): Promise<Record<string, Suggestion[]>> {
+export async function suggestionsForUpload(db: Queryable, institutionId: string, uploadId: string, limit = 5): Promise<Record<string, Suggestion[]>> {
   const upload = await getUpload(db, institutionId, uploadId);
   const ctx = await loadMonthVouchers(db, institutionId, upload.feeMonth);
   const rows = (
@@ -1018,6 +1092,59 @@ export async function suggestionsForTransaction(
   return out.slice(0, limit * 2);
 }
 
+/** What a scanned voucher QR code means for one bank credit: the student to assign, or why it cannot be used. */
+export type ScanLookup = { ok: true; suggestion: Suggestion } | { ok: false; reason: string };
+
+/**
+ * Turns a scanned voucher number into the student for this bank credit, as if the operator had typed the student in.
+ * The voucher validity rules apply (reversed, carried forward, not the student's latest, wrong month). A voucher that is
+ * already paid is allowed (a duplicate payment becomes advance credit), as is a student already assigned elsewhere in
+ * the statement; both stay visible on the suggestion.
+ */
+export async function scanLookupForTransaction(deps: ServiceDeps, institutionId: string, txId: string, rawCode: string): Promise<ScanLookup> {
+  const db = deps.pool;
+  const code = cleanScanCode(rawCode);
+  if (!code) return { ok: false, reason: 'Empty scan.' };
+  const t = (await db.query(`SELECT * FROM bank_statement_transactions WHERE id = $1 AND institution_id = $2`, [txId, institutionId])).rows[0];
+  if (!t) throw new HttpError(404, 'Bank transaction not found.');
+  const upload = await getUpload(db, institutionId, t.upload_id);
+
+  // The generic voucher rules (unknown, reversed, carried, locked month, not the latest) come from the one shared lookup.
+  const found = await resolveScannedVoucher(db, institutionId, code);
+  if ('reason' in found) return { ok: false, reason: found.reason };
+  const v = { id: found.voucher.voucherId, voucher_no: found.voucher.voucherNo, student_id: found.voucher.studentId, month: found.voucher.month };
+  if (v.month !== upload.feeMonth) {
+    return { ok: false, reason: `${v.voucher_no} is a ${v.month} voucher, but this statement is for ${upload.feeMonth}.` };
+  }
+  const ctx = await loadMonthVouchers(db, institutionId, upload.feeMonth);
+  const hint = ctx.vouchers.get(v.student_id) || null;
+  if (!hint || hint.voucherId !== v.id) return { ok: false, reason: `${v.voucher_no} is not the student's voucher for this statement's month.` };
+  if (!hint.payable) return { ok: false, reason: hint.blockedReason || `${v.voucher_no} cannot accept payment.` };
+
+  const assigned = new Set<string>(
+    (
+      await db.query(
+        `SELECT DISTINCT student_id FROM bank_statement_transactions
+         WHERE institution_id = $1 AND upload_id = $2 AND id <> $3 AND status IN ('assigned','applied') AND student_id IS NOT NULL`,
+        [institutionId, t.upload_id, txId]
+      )
+    ).rows.map((r: any) => r.student_id)
+  );
+  const st = (await loadStudents(db, institutionId, [v.student_id])).get(v.student_id);
+  if (!st) return { ok: false, reason: 'The student for this voucher no longer exists.' };
+  const rows = await lookupFragments(db, institutionId, lookupTexts(t.description, t.reference || undefined).map((f) => f.text));
+  const history = scoreHistory(rows);
+  const { score, reasons, suggestedDues, suggestedFine, isOverdue } = scoreCandidate(
+    num(t.amount),
+    { history: history.get(v.student_id) || null, voucher: hint, assignedInUpload: assigned.has(v.student_id) },
+    t.txn_date
+  );
+  return {
+    ok: true,
+    suggestion: toSuggestion(st, score, ['Matched by scanned voucher ' + v.voucher_no, ...reasons], hint, assigned.has(v.student_id), suggestedDues, suggestedFine, isOverdue),
+  };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Apply
 // ---------------------------------------------------------------------------------------------
@@ -1088,6 +1215,7 @@ export async function previewApply(db: Queryable, institutionId: string, uploadI
       fineAmount,
       excess,
       paymentMode: effectivePaymentMode(r),
+      matchedVia: r.matched_via === 'qr' ? 'qr' : null,
       ready: blocked === null,
       blockedReason: blocked,
     };
@@ -1140,7 +1268,7 @@ export async function applyAssigned(
     fineAdded: r.fineAmount > 0 ? r.fineAmount : undefined,
     paymentMode: r.paymentMode, // each row's own method: the operator's choice, else the guess from the narration
     referenceNo: undefined as string | undefined,
-    notes: `Bank statement ${upload.filename}: ${r.description.slice(0, 160)}`,
+    notes: `Bank statement ${upload.filename}: ${r.description.slice(0, 160)}${r.matchedVia === 'qr' ? ' [matched by voucher QR]' : ''}`,
     date: r.date,
   }));
   // The bank's own reference (when it printed one) is kept as the payment's reference number.
@@ -1158,6 +1286,7 @@ export async function applyAssigned(
       date: earliest,
       collectionNotes: `Bank statement ${upload.filename} (${upload.feeMonth}): ${ready.length} payment(s)`,
       isBulkImport: true,
+      source: 'bank',
     },
     {
       // Runs inside the SAME database transaction as the voucher/collection writes: either the payments are

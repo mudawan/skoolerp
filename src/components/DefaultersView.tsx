@@ -1,13 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { CSV_REG_NO } from '../utils/csvHeaders';
-import { DEFAULT_PAYMENT_MODE } from '../utils/paymentMode';
 import { useApp } from '../context/AppContext';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { CarryForwardModal } from './vouchers/CarryForwardModal';
 import { FeeVoucher, PaymentTransaction, VoucherItem, ParticularKind } from '../types';
 import { StudentAvatar } from './StudentAvatar';
-import { DatePicker } from './DatePicker';
-import { VoucherParticularsEditor } from './VoucherParticularsEditor';
+import { useCollectPayment } from '../hooks/useCollectPayment';
 import { CollectPaymentModal } from './vouchers/CollectPaymentModal';
 import { RecordsPerPageSelector } from './RecordsPerPageSelector';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
@@ -43,8 +41,6 @@ export const DefaultersView: React.FC = () => {
     students,
     classes,
     templates,
-    collectVoucherPayment,
-    updateVoucherParticulars,
     bulkCarryForwardDefaulters,
     undoCarryForwardVoucher,
     undoCarryForwardVouchers,
@@ -347,33 +343,11 @@ export const DefaultersView: React.FC = () => {
     targetMonth: string;
   } | null>(null);
 
-  // Collect Payment Modal State
-  const [collectingVoucher, setCollectingVoucher] = useState<FeeVoucher | null>(null);
-  const [collectAmount, setCollectAmount] = useState<number | string>('');
-  const [collectMode, setCollectMode] = useState<PaymentTransaction['paymentMode']>(DEFAULT_PAYMENT_MODE);
-  const [collectRef, setCollectRef] = useState('');
-  const [collectDate, setCollectDate] = useState(new Date().toISOString().split('T')[0]);
-  const [collectNotes, setCollectNotes] = useState('');
-  const [collectItems, setCollectItems] = useState<VoucherItem[]>([]);
-
-  // Dynamic calculations for collect modal
-  const collectDynamicNetDue = useMemo(() => {
-    if (collectItems.length > 0) {
-      const mult = getEffectiveMultiple(roundingEnabled, roundingMultiple, collectingVoucher?.roundingMultiple);
-      return roundUpToMultiple(collectItems.reduce((sum, p) => sum + (Number(p.amount) || 0), 0), mult);
-    }
-    return collectingVoucher ? collectingVoucher.netDue : 0;
-  }, [collectItems, collectingVoucher, roundingEnabled, roundingMultiple]);
-
-  const collectDynamicRemaining = useMemo(() => {
-    if (!collectingVoucher) return 0;
-    return Math.max(0, collectDynamicNetDue - collectingVoucher.amountPaid);
-  }, [collectDynamicNetDue, collectingVoucher]);
+  // Collect Payment Modal (shared with Collections, Vouchers and the student ledger)
+  const collect = useCollectPayment();
 
   useEscapeKey(() => {
-    if (collectingVoucher) {
-      setCollectingVoucher(null);
-    } else if (inspectVoucher) {
+    if (inspectVoucher) {
       setInspectVoucher(null);
     } else if (carryModal) {
       setCarryModal(null);
@@ -382,7 +356,7 @@ export const DefaultersView: React.FC = () => {
     } else if (bulkUndoModal) {
       setBulkUndoModal(null);
     }
-  }, !!(collectingVoucher || inspectVoucher || carryModal || undoCarryModal || bulkUndoModal));
+  }, !!(inspectVoucher || carryModal || undoCarryModal || bulkUndoModal));
 
   const monthStatus = getMonthClosureStatus(activeMonth);
 
@@ -630,59 +604,7 @@ export const DefaultersView: React.FC = () => {
   };
 
   // Payment Collection Handlers
-  const handleOpenCollectModal = (v: FeeVoucher) => {
-    setCollectingVoucher(v);
-    setCollectItems(v.particulars.map((p) => ({ ...p })));
-    const remaining = Math.max(0, v.netDue - v.amountPaid);
-    setCollectAmount(remaining);
-    setCollectMode(DEFAULT_PAYMENT_MODE);
-    setCollectRef('');
-    setCollectDate(new Date().toISOString().split('T')[0]);
-    setCollectNotes('');
-  };
-
-  const handleSaveLineItemsOnly = async () => {
-    if (!collectingVoucher) return;
-    const res = await updateVoucherParticulars(collectingVoucher.id, collectItems);
-    if (res.success) {
-      showToast('Voucher line items and totals updated successfully!', 'success');
-      if (res.voucher) {
-        setCollectingVoucher(res.voucher);
-      }
-    } else {
-      showToast(res.error || 'Failed to update voucher particulars', 'error');
-    }
-  };
-
-  const handleSavePayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!collectingVoucher || financialSaving) return;
-
-    const numAmount = Number(collectAmount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      showToast('Payment amount must be greater than zero.', 'error');
-      return;
-    }
-
-    const res = await collectVoucherPayment(
-      collectingVoucher.id,
-      numAmount,
-      collectMode,
-      collectRef.trim() || undefined,
-      collectNotes.trim() || undefined,
-      collectDate,
-      collectItems
-    );
-
-    if (res.success) {
-      showToast(`Payment of ${formatCurrency(numAmount)} recorded for voucher #${collectingVoucher.voucherNo}!`);
-      setCollectingVoucher(null);
-    } else {
-      showToast(res.error || 'Failed to record payment', 'error');
-    }
-  };
-
-  const collectingStudent = collectingVoucher ? students.find((s) => s.id === collectingVoucher.studentId) : undefined;
+  const handleOpenCollectModal = (v: FeeVoucher) => collect.open(v);
 
   // Outstanding sum for active tab filtered items
   const totalArrearsActiveTab = useMemo(() => {
@@ -1194,24 +1116,44 @@ export const DefaultersView: React.FC = () => {
                         <td className="p-3 font-bold text-rose-600 font-mono text-right">{formatCurrency(outstanding)}</td>
                         <td className="p-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            {hasPermission('fees.collect') && (() => {
+                            {(() => {
                               const target = latestVoucherByStudent.get(v.studentId);
-                              return !!target && target.status !== 'Carried' && !isMonthLocked(target.month);
-                            })() && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenCollectModal(latestVoucherByStudent.get(v.studentId)!)}
-                                title={
-                                  latestVoucherByStudent.get(v.studentId)?.id === v.id
-                                    ? `Collect payment for voucher #${v.voucherNo}`
-                                    : `Collect payment on the latest voucher #${latestVoucherByStudent.get(v.studentId)?.voucherNo}`
-                                }
-                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg transition shadow-2xs cursor-pointer shrink-0 inline-flex items-center gap-1 text-[11px]"
-                              >
-                                <Coins className="w-3.5 h-3.5" />
-                                <span>Collect</span>
-                              </button>
-                            )}
+                              const canCollect =
+                                hasPermission('fees.collect') &&
+                                !!target &&
+                                target.status !== 'Carried' &&
+                                target.status !== 'Reversed' &&
+                                !isMonthLocked(target.month);
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={!canCollect}
+                                  onClick={() => canCollect && target && handleOpenCollectModal(target)}
+                                  title={
+                                    !hasPermission('fees.collect')
+                                      ? 'Collect payment permission required'
+                                      : !target
+                                      ? 'No voucher to collect against'
+                                      : target.status === 'Carried'
+                                      ? 'Balance already carried forward'
+                                      : target.status === 'Reversed'
+                                      ? 'Voucher reversed'
+                                      : isMonthLocked(target.month)
+                                      ? `${formatMonthName(target.month)} is closed`
+                                      : target.id !== v.id
+                                      ? `Pay against the latest voucher (${formatMonthName(target.month)})`
+                                      : 'Collect Payment'
+                                  }
+                                  className={`p-1.5 rounded-lg transition shrink-0 inline-flex items-center justify-center ${
+                                    canCollect
+                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs cursor-pointer'
+                                      : 'bg-slate-100 text-slate-300 border border-slate-200/60 cursor-not-allowed'
+                                  }`}
+                                >
+                                  <Coins className="w-3.5 h-3.5" />
+                                </button>
+                              );
+                            })()}
                             {hasPermission('defaulters.manage') && (
                               <button
                                 type="button"
@@ -1700,32 +1642,7 @@ export const DefaultersView: React.FC = () => {
       )}
 
       {/* Collect Payment Modal */}
-      {collectingVoucher && (
-        <CollectPaymentModal
-          voucher={collectingVoucher}
-          students={students}
-          items={collectItems}
-          setItems={setCollectItems}
-          amount={collectAmount}
-          setAmount={setCollectAmount}
-          mode={collectMode}
-          setMode={setCollectMode}
-          refNo={collectRef}
-          setRefNo={setCollectRef}
-          notes={collectNotes}
-          setNotes={setCollectNotes}
-          date={collectDate}
-          setDate={setCollectDate}
-          themeColor={themeConfig?.color}
-          dynamicNetDue={collectDynamicNetDue}
-          dynamicRemaining={collectDynamicRemaining}
-          roundingEnabled={roundingEnabled}
-          roundingMultiple={roundingMultiple}
-          onSaveLineItems={handleSaveLineItemsOnly}
-          onSubmit={handleSavePayment}
-          onClose={() => setCollectingVoucher(null)}
-        />
-      )}
+      {collect.isOpen && <CollectPaymentModal collect={collect} themeColor={themeConfig?.color} />}
 
       {/* Carry Forward Confirmation Modal */}
       {carryModal?.isOpen && (

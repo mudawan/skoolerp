@@ -2777,7 +2777,7 @@ export const TransportView: React.FC = () => {
                   className="flex items-center justify-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white font-bold px-3.5 py-2 rounded-xl text-xs shadow-xs cursor-pointer transition-colors whitespace-nowrap w-full xs:w-auto"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Assign Student</span>
+                  <span>New / Edit Assignment</span>
                 </button>
               </div>
             )}
@@ -3003,7 +3003,7 @@ export const TransportView: React.FC = () => {
                   {activeMonthAssignments.length === 0 && (
                     <tr>
                       <td colSpan={10} className="p-8 text-center text-slate-400">
-                        No transport assignments created for {activeMonth} yet. Click "Copy Previous Month" or "Assign Student" to add.
+                        No transport assignments created for {activeMonth} yet. Click "Copy Previous Month" or "New / Edit Assignment" to add.
                       </td>
                     </tr>
                   )}

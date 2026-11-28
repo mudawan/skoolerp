@@ -55,3 +55,59 @@ test('voucher PDF is monochrome and has the required rows', () => {
   assert.equal(n, 9, `currency occurrences ${n}`);
   assert.ok(!/\(\s*-?USD 1,200|USD -1,200|USD 12,000/.test(text));
 });
+
+test('flex labels are cut by measured width, never by character count', () => {
+  const wide = 'W'.repeat(34); // 34 characters but far wider than the room beside the amount
+  const roomy = 'Registration Fee & Security Deposit'; // 35 characters, plenty of room
+  const v: any = {
+    ...voucher,
+    particulars: [
+      { kind: 'Tuition', label: 'Tuition Fee', amount: 12000 },
+      { kind: 'Flex1', label: wide, amount: 1234567 },
+      { kind: 'Flex2', label: roomy, amount: 500 },
+    ],
+  };
+  const raw = buildVoucherPdf(v, context).output() as string;
+  assert.ok(!raw.includes(wide), 'an over-wide label must be cut');
+  assert.ok(raw.includes('W'.repeat(10)), 'the start of the label is kept');
+  assert.ok(raw.includes(roomy), 'a label that fits is never cut just for its character count');
+});
+
+test('student ledger PDF prints one sub-row per payment when a voucher was paid in several goes', () => {
+  const { generateStudentFeeLedgerDoc } = createRequire(import.meta.url)(out);
+  const entry = (over: any) => ({
+    serialNo: 1, month: '2026-10', monthLabel: 'October 2026', voucherNo: 'V-0001', collectionDate: '2026-10-12',
+    txnNo: 'TXN2026-000002', paymentMode: 'BankDeposit', total: 6500, deposit: 6500, balance: 0, status: 'Paid', ...over,
+  });
+  const summary: any = { billed: 6500, openingBalance: 0, deposited: 6500, outstanding: 0, unpaidMonths: 0, oldestOpenMonth: '', cycles: 1 };
+  const student: any = { id: 's1', name: 'Ali Khan', fatherName: 'Khan Sr', regNo: 'R-77', status: 'Active' };
+  const two = entry({
+    payments: [
+      { date: '2026-10-05', txnNo: 'TXN2026-000001', paymentMode: 'SchoolCashier', amount: 3000 },
+      { date: '2026-10-12', txnNo: 'TXN2026-000002', paymentMode: 'BankDeposit', referenceNo: 'REF77', amount: 3500 },
+    ],
+  });
+  const raw = generateStudentFeeLedgerDoc(student, { id: 'c1', name: 'Class 5' }, [two], summary, context).output() as string;
+  for (const t of ['2 payments', 'Multiple', 'TXN2026-000001', 'TXN2026-000002', 'School Cashier', 'Bank Deposit', '3,000', '3,500']) {
+    assert.ok(raw.includes(t), `ledger PDF should contain "${t}"`);
+  }
+  const one = generateStudentFeeLedgerDoc(student, { id: 'c1', name: 'Class 5' }, [entry({ payments: [{ date: '2026-10-12', txnNo: 'TXN2026-000002', paymentMode: 'BankDeposit', amount: 6500 }] })], summary, context).output() as string;
+  assert.ok(!one.includes('Multiple') && !one.includes('1 payments'), 'a single payment stays on one row');
+});
+
+test('collection report PDF has a MODE column and BALANCE AFTER, no TOTAL column', () => {
+  const { buildFeeCollectionReportDoc } = createRequire(import.meta.url)(out);
+  const base = { regNo: 'R-1', studentName: 'Ali Khan', className: 'Class 5', feeMonth: 'Oct 2026', total: 6500 };
+  const rows = [
+    { ...base, date: '2026-10-05', paymentMode: 'School Cashier', paid: 3000, balance: 3500 },
+    { ...base, date: '2026-10-12', paymentMode: 'Bank Deposit', paid: 3500, balance: 0 },
+  ];
+  const withMode = buildFeeCollectionReportDoc(rows, context, 'Report').output() as string;
+  for (const t of ['MODE', 'BALANCE AFTER', 'Bank Deposit', '3,500', '6,500']) {
+    if (t === '6,500') assert.ok(withMode.includes('6,500'), 'paid total 6,500 is printed');
+    else assert.ok(withMode.includes(t), `should contain ${t}`);
+  }
+  assert.ok(!withMode.includes('(TOTAL)') && !/\(TOTAL\)/.test(withMode), 'no TOTAL column header');
+  const noMode = buildFeeCollectionReportDoc(rows.map(({ paymentMode, ...r }: any) => r), context, 'Report').output() as string;
+  assert.ok(!noMode.includes('MODE') && noMode.includes('TOTAL'), 'unpaid-voucher lists keep TOTAL and have no mode');
+});

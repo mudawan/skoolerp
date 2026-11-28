@@ -27,6 +27,7 @@ import { useApp } from '../context/AppContext';
 import { formatCurrency, formatMonthName, numberToWords, getCurrencyCode, formatAmount } from '../utils/feeMath';
 import { exportPaymentReceiptPdf, printPaymentReceiptPdf } from '../utils/pdfGenerator';
 import { StudentAvatar } from './StudentAvatar';
+import { VOUCHER_FONT_PX, formatLineItemAmount } from '../utils/voucherTheme';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface PaymentReceiptModalProps {
@@ -265,7 +266,7 @@ Thank you for your payment!`;
             )}
 
             <div>
-              <h2 className={`font-bold text-slate-900 leading-tight uppercase ${isCompact ? 'text-sm' : 'text-base'}`}>
+              <h2 className="font-bold text-slate-900 leading-tight uppercase" style={{ fontSize: VOUCHER_FONT_PX.title }}>
                 {institute.name || 'APEX INTERNATIONAL INSTITUTE'}
               </h2>
               <p className="text-[11px] text-slate-500 line-clamp-1">
@@ -284,78 +285,72 @@ Thank you for your payment!`;
           </div>
         </div>
 
-        {/* Student & Metadata Ribbon */}
-        <div className="mt-3 bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+        {/* Student & Metadata Ribbon (field text matches the voucher's institute name size) */}
+        <div
+          className="mt-3 bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 grid grid-cols-2 gap-x-4 gap-y-1.5"
+          style={{ fontSize: VOUCHER_FONT_PX.title }}
+        >
           <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Student:</span>
+            <span className="text-slate-400 font-medium">Student Name:</span>
             <span className="font-bold text-slate-900">{student?.name}</span>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Receipt #:</span>
-            <span className="font-mono font-bold text-teal-700">{txn?.txnNo}</span>
+            <span className="text-slate-400 font-medium">Payment Date:</span>
+            <span className="font-bold text-slate-900">{txn?.date}</span>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Reg / Roll #:</span>
-            <span className="font-mono font-bold text-slate-800">
-              {student?.regNo} {student?.studentNo ? `(${student.studentNo})` : ''}
+            <span className="text-slate-400 font-medium">Registration No:</span>
+            <span className="font-bold text-slate-900">{student?.regNo}</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 font-medium">Payment Mode:</span>
+            <span className="font-bold text-slate-900">
+              {paymentModeText(txn?.paymentMode)} {txn?.referenceNo ? `[Ref: ${txn.referenceNo}]` : ''}
             </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Date:</span>
-            <span className="font-semibold text-slate-800">{txn?.date}</span>
           </div>
 
           <div className="flex items-center gap-2">
             <span className="text-slate-400 font-medium">Class:</span>
-            <span className="font-bold text-slate-800">{schoolClass?.name || 'General'}</span>
+            <span className="font-bold text-slate-900">{schoolClass?.name || 'General'}</span>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Voucher Ref:</span>
-            <span className="font-medium text-slate-800">
-              {voucher?.voucherNo} <span className="text-slate-400">({formatMonthName(voucher?.month || '')})</span>
+            <span className="text-slate-400 font-medium">Voucher #:</span>
+            <span className="font-bold text-slate-900">
+              {voucher?.voucherNo} ({formatMonthName(voucher?.month || '')})
             </span>
           </div>
 
-          <div className="flex items-center gap-2 col-span-2">
-            <span className="text-slate-400 font-medium">Payment Mode:</span>
-            <span className="font-semibold text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-200 text-[11px]">
-              {paymentModeText(txn?.paymentMode)} {txn?.referenceNo ? `[Ref: ${txn.referenceNo}]` : ''}
-            </span>
-            {student?.fatherName && (
-              <span className="text-slate-500 text-[11px] ml-auto">Father: {student.fatherName}</span>
-            )}
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 font-medium">Father Name:</span>
+            <span className="font-bold text-slate-900">{student?.fatherName || 'N/A'}</span>
           </div>
         </div>
 
         {/* Fee Breakdown Table */}
         <div className="mt-3 overflow-hidden rounded-lg border border-slate-200 text-xs">
-          <table data-no-resize className="w-full text-left">
-            <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
+          <table data-no-resize className="w-full text-left" style={{ fontSize: VOUCHER_FONT_PX.body }}>
+            <thead className="text-slate-900 font-bold border-b border-slate-200">
               <tr>
-                <th className="py-1.5 px-3">Fee Head / Description</th>
+                <th className="py-1.5 px-3">Particulars</th>
                 <th className="py-1.5 px-3 text-right">Amount ({getCurrencyCode()})</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {allParticularsToRender.map((p, idx) => (
-                <tr key={idx} className={idx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'}>
-                  <td className="py-1 px-3 text-slate-700">{p.label}</td>
-                  <td
-                    className={`py-1 px-3 text-right font-mono font-semibold ${
-                      p.amount < 0 ? 'text-teal-600' : 'text-slate-800'
-                    }`}
-                  >
-                    {formatCurrency(p.amount)}
+                <tr key={idx} className="bg-white">
+                  <td className="py-1 px-3 text-slate-900">{p.label}</td>
+                  <td className="py-1 px-3 text-right text-slate-900">
+                    {formatLineItemAmount(p.amount)}
                   </td>
                 </tr>
               ))}
-              <tr className="bg-slate-50 font-bold border-t border-slate-200">
-                <td className="py-1.5 px-3 text-slate-800">Total Voucher Net Due</td>
-                <td className="py-1.5 px-3 text-right font-mono text-slate-900">
+              <tr className="bg-slate-50 font-bold border-t border-slate-200" style={{ fontSize: VOUCHER_FONT_PX.title }}>
+                <td className="py-1.5 px-3 text-slate-900">NET DUE AMOUNT:</td>
+                <td className="py-1.5 px-3 text-right text-slate-900">
                   {formatCurrency(voucher?.netDue || 0)}
                 </td>
               </tr>
@@ -363,65 +358,23 @@ Thank you for your payment!`;
           </table>
         </div>
 
-        {/* Amount Paid Highlight Card */}
-        <div className="mt-3 bg-emerald-50/90 border border-emerald-200 rounded-lg p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div>
-            <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-              AMOUNT RECEIVED TODAY
-            </span>
-            <span className="text-lg font-black font-mono text-emerald-900">{formatCurrency(txn?.amount || 0)}</span>
-            <span className="text-[11px] text-emerald-800 italic block mt-0.5">
-              In Words: {numberToWords(txn?.amount || 0)}
-            </span>
+        {/* Amount received: amount on the right, remaining balance on the left */}
+        <div className="mt-3 bg-emerald-50/90 border border-emerald-200 rounded-lg p-3 flex items-center justify-between gap-3">
+          <div className="text-left">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">REMAINING BALANCE</span>
+            <span className="text-lg font-black font-mono text-slate-600">{formatCurrency(remaining)}</span>
           </div>
-
-          <div className="flex flex-col items-start sm:items-end gap-1 shrink-0">
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${
-                isFullyPaid ? 'bg-emerald-200 text-emerald-900' : 'bg-amber-100 text-amber-900 border border-amber-300'
-              }`}
-            >
-              {isFullyPaid ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                  FULLY PAID
-                </>
-              ) : (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-amber-700" />
-                  PARTIAL PAYMENT
-                </>
-              )}
-            </span>
-            <span className="text-[11px] font-semibold text-slate-600">
-              Remaining Balance: <span className="font-mono font-bold text-slate-800">{formatCurrency(remaining)}</span>
-            </span>
+          <div className="text-right">
+            <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">AMOUNT RECEIVED</span>
+            <span className="text-lg font-black font-mono text-emerald-900">{formatCurrency(txn?.amount || 0)}</span>
           </div>
         </div>
-
-        {/* Bank Details & Remarks */}
-        {(txn?.notes || activeBank) && (
-          <div className="mt-2 text-[11px] text-slate-500 bg-slate-50/60 p-2 rounded border border-slate-100">
-            {txn?.notes && <p className="font-medium text-slate-700">Remarks: {txn.notes}</p>}
-            {activeBank && isBankedMode(txn?.paymentMode) && (
-              <p className="text-[10px] text-slate-500">
-                Deposit Bank: {activeBank.bankName} | A/C: {activeBank.accountNumber} | Title: {activeBank.title}
-              </p>
-            )}
-          </div>
-        )}
 
         {/* Signatures & Footer Notice */}
         <div className="mt-6 pt-3 border-t border-slate-100 flex items-end justify-between text-[11px] text-slate-500">
           <div className="text-center w-36">
             <div className="border-b border-slate-300 mb-1 w-full" />
             <span>Depositor Signature</span>
-          </div>
-
-          <div className="text-center">
-            <span className="text-[10px] italic text-slate-400 block">
-              Official computer-generated receipt • Apex Fee System
-            </span>
           </div>
 
           <div className="text-center w-36">
@@ -446,10 +399,6 @@ Thank you for your payment!`;
         </div>
 
         <div className="space-y-1 text-[11px] border-b border-dashed border-slate-400 pb-2 mb-2">
-          <div className="flex justify-between">
-            <span>Txn #:</span>
-            <span className="font-bold">{txn?.txnNo}</span>
-          </div>
           <div className="flex justify-between">
             <span>Date:</span>
             <span>{txn?.date}</span>
@@ -531,9 +480,11 @@ Thank you for your payment!`;
                 <h3 className="font-bold text-slate-900 text-base">
                   {isBatch ? 'Batch Payment Receipt Generator' : 'Payment Receipt Generator'}
                 </h3>
-                <span className="font-mono text-xs font-bold px-2 py-0.5 bg-teal-50 text-teal-700 border border-teal-200 rounded">
-                  {isBatch ? `${receipts.length} Receipts in Batch` : txn?.txnNo}
-                </span>
+                {isBatch && (
+                  <span className="font-mono text-xs font-bold px-2 py-0.5 bg-teal-50 text-teal-700 border border-teal-200 rounded">
+                    {`${receipts.length} Receipts in Batch`}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500">
                 {isBatch ? (

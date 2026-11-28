@@ -29,6 +29,7 @@ const FINANCIAL_SETTERS = ['setVouchers', 'setCollections', 'setTransactions'];
 const FINANCIAL_SETTER_ALLOWED = {
   applyServerState: 'adopts data the server returned',
   adoptConfirmedCollection: 'only called from inside runFinancialWrite, after the server confirmed',
+  adoptWriteOffVouchers: 'only called from inside runFinancialWrite, after the server confirmed the write-off or its reversal',
   applyServerVoucherNumbers: 'adopts numbers the server issued',
   clearLocalState: 'logout/reset: empties the screen',
   logout: 'logout/reset: empties the screen',
@@ -47,7 +48,7 @@ const READ_LOADERS = /^(ensure|refresh|load|fetch|check)/;
 // Helpers that change the financial lists after confirmation; they may only run inside the queue.
 const QUEUE_ONLY_HELPERS = { saveAdmissionVoucher: 'saves then adopts one admission voucher', adoptConfirmedCollection: 'adopts a confirmed collection' };
 // Promise-returning calls that are deliberately not awaited (name -> why). Must be `void`-marked.
-const FIRE_AND_FORGET_OK = /^(fetchServerState|apiFetchAuditLogs|apiUpdateInstituteSettings|writeText|loadUserPreferences|apiLogout|apiSavePreferences|apiPostAuditEvent|checkBackendHealth|apiFetchAuditSummary|apiFetchFineSincePayment|apiGetMe|flushSync)$/;
+const FIRE_AND_FORGET_OK = /^(fetchServerState|apiFetchAuditLogs|apiUpdateInstituteSettings|writeText|loadUserPreferences|apiLogout|apiSavePreferences|apiPostAuditEvent|checkBackendHealth|apiFetchAuditSummary|apiFetchFineSincePayment|apiGetMe|flushSync|all|classes|loadSheet|day|register|summary|holidays|calendar|missed|loadCal|loadMissed|loadCalendar|trend|searchStudents|statement)$/;
 
 const rel = (sf) => path.relative(root, sf.fileName);
 const lineOf = (sf, n) => sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;

@@ -344,6 +344,7 @@ export const UserModal: React.FC<UserModalProps> = ({
       list.push('Collections');
     if (selectedPermissions.some((p) => p.startsWith('defaulters.'))) list.push('Defaulters');
     if (selectedPermissions.some((p) => p.startsWith('transport.'))) list.push('Transport');
+    if (selectedPermissions.some((p) => p.startsWith('attendance.'))) list.push('Attendance');
     if (selectedPermissions.some((p) => p.startsWith('fees.report') || p.startsWith('audit.')))
       list.push('Reports & Audits');
     if (selectedPermissions.some((p) => p.startsWith('settings.'))) list.push('Settings');

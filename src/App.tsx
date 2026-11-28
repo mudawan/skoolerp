@@ -9,6 +9,7 @@ import { ClassesView } from './components/ClassesView';
 import { VouchersView } from './components/VouchersView';
 import { CollectionsView } from './components/CollectionsView';
 import { BankStatementsView } from './plugins/bank-statements/BankStatementsView';
+import { AttendanceView } from './components/AttendanceView';
 import { DefaultersView } from './components/DefaultersView';
 import { TransportView } from './components/TransportView';
 import { ReportsView } from './components/ReportsView';
@@ -45,7 +46,7 @@ function MainApp() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [reportStudentId, setReportStudentId] = useState<string | undefined>(undefined);
-  const [reportType, setReportType] = useState<'feeCollection' | 'studentLedger' | 'outstanding'>('feeCollection');
+  const [reportType, setReportType] = useState<'feeCollection' | 'studentLedger' | 'outstanding' | 'writeOffs'>('feeCollection');
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'cleanup' | 'monthEnd'
   >('profile');
@@ -74,6 +75,13 @@ function MainApp() {
     'vouchers',
     'collections',
     'bankStatements',
+    'attendance',
+    'attendanceDay',
+    'attendanceRegister',
+    'attendanceAbsentees',
+    'attendanceTrends',
+    'attendanceStatement',
+    'attendanceCalendar',
     'defaulters',
     'monthEnd',
     'voucherLayout',
@@ -299,6 +307,7 @@ function MainApp() {
               {activeTab === 'vouchers' && <VouchersView />}
               {activeTab === 'collections' && <CollectionsView />}
               {activeTab === 'bankStatements' && <BankStatementsView />}
+              {activeTab.startsWith('attendance') && <AttendanceView section={activeTab} onNavigate={setActiveTab} />}
               {activeTab === 'defaulters' && <DefaultersView />}
               {activeTab === 'monthEnd' && (
                 <SettingsView

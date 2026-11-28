@@ -357,6 +357,7 @@ To activate your account:
                 if (userPerms.some((p) => p.startsWith('fees.collect') || p.startsWith('fees.reverse'))) activeModules.push('Collections');
                 if (userPerms.some((p) => p.startsWith('defaulters.'))) activeModules.push('Defaulters');
                 if (userPerms.some((p) => p.startsWith('transport.'))) activeModules.push('Transport');
+                if (userPerms.some((p) => p.startsWith('attendance.'))) activeModules.push('Attendance');
                 if (userPerms.some((p) => p.startsWith('fees.report'))) activeModules.push('Reports');
                 if (userPerms.some((p) => p.startsWith('settings.'))) activeModules.push('Settings');
                 if (userPerms.some((p) => p.startsWith('users.'))) activeModules.push('User Admin');

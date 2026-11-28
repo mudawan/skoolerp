@@ -43,7 +43,6 @@ export const FamiliesView: React.FC = () => {
     deleteFamily,
     deleteFamilies,
     addStudentToFamily,
-    removeStudentFromFamily,
     hasPermission,
     showToast,
     themeConfig,
@@ -254,9 +253,11 @@ export const FamiliesView: React.FC = () => {
   };
 
   // Adds the picked student to the family; the picker clears only after the server confirms.
-  const linkSelectedStudent = async (familyId: string) => {
-    const studentId = selectedStudentForMember;
-    if (!studentId) return;
+  // Linking moves the student into this family and makes the student's father National ID
+  // the family's, so when either changes the operator confirms what will change first.
+  const [pendingLink, setPendingLink] = useState<{ studentId: string; familyId: string } | null>(null);
+
+  const performLink = async (studentId: string, familyId: string) => {
     const res = await addStudentToFamily(familyId, studentId);
     if (!res.success) {
       showToast(res.error || 'Could not add the student to the family.', 'error');
@@ -267,13 +268,36 @@ export const FamiliesView: React.FC = () => {
     setIsStudentPickerOpen(false);
   };
 
+  const linkSelectedStudent = async (familyId: string) => {
+    const studentId = selectedStudentForMember;
+    if (!studentId) return;
+    const st = students.find((x) => x.id === studentId);
+    const fam = families.find((f) => f.id === familyId);
+    const moves = !!st && st.familyId !== familyId;
+    const cnicDiffers =
+      !!st && !!fam?.fatherNationalId?.trim() &&
+      (st.fatherNationalId || '').trim().toLowerCase() !== fam.fatherNationalId.trim().toLowerCase();
+    if (moves || cnicDiffers) {
+      setPendingLink({ studentId, familyId });
+      return;
+    }
+    await performLink(studentId, familyId);
+  };
+
   const handleDelete = (family: Family) => {
+    // A student always belongs to a family, so a family with students cannot be deleted.
+    if ((family.memberStudentIds?.length || 0) > 0) {
+      showToast(
+        `${family.familyNo} still has ${family.memberStudentIds.length} student${family.memberStudentIds.length === 1 ? '' : 's'}. Move them to another family first.`,
+        'error'
+      );
+      return;
+    }
     setFamilyToDelete(family);
   };
 
   const handleConfirmDelete = async () => {
     if (!familyToDelete) return;
-    // The server clears the family link on member students as part of the delete.
     const res = await deleteFamily(familyToDelete.id);
     if (!res.success) {
       showToast(res.error || 'Failed to delete family record.', 'error');
@@ -494,7 +518,16 @@ export const FamiliesView: React.FC = () => {
 
           {selectedFamilyIds.length > 0 && hasPermission('families.delete') && (
             <button
-              onClick={() => setShowBulkDeleteModal(true)}
+              onClick={() => {
+                if (totalLinkedStudentsInSelected > 0) {
+                  showToast(
+                    `${selectedFamilies.filter((f) => (f.memberStudentIds?.length || 0) > 0).length} of the selected families still have students (${totalLinkedStudentsInSelected} in all). Move the students to other families first.`,
+                    'error'
+                  );
+                  return;
+                }
+                setShowBulkDeleteModal(true);
+              }}
               className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold px-3.5 py-2 rounded-xl text-xs shadow-xs transition cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
@@ -729,14 +762,19 @@ export const FamiliesView: React.FC = () => {
                             return (
                               <span
                                 key={m.id}
-                                className={`inline-flex items-center gap-1.5 border text-[11px] font-semibold px-2 py-1 rounded-md ${
+                                className={`inline-flex items-center gap-2 border text-[11px] font-semibold px-2.5 py-1.5 rounded-lg ${
                                   isInactive
                                     ? 'bg-slate-50 border-slate-300/80 text-slate-500'
                                     : 'bg-slate-100 border-slate-200 text-slate-800'
                                 }`}
                               >
                                 <StudentAvatar photoUrl={m.photoUrl} name={m.name} size="xs" />
-                                <span>{m.name} ({cls?.name || 'Class'})</span>
+                                <span className="flex flex-col leading-tight min-w-0">
+                                  <span className="font-bold text-xs">{m.name}</span>
+                                  <span className="text-[10px] font-medium opacity-70">
+                                    Reg: <span className="font-mono">{m.regNo}</span> · {cls?.name || 'Class'}
+                                  </span>
+                                </span>
                                 {isInactive && (
                                   <span className="text-[9px] px-1 py-0.2 bg-rose-100 text-rose-700 font-bold rounded">
                                     {m.status === 'AutoDeactivated' ? 'Auto-Deact' : 'Inactive'}
@@ -922,7 +960,12 @@ export const FamiliesView: React.FC = () => {
                                       }`}
                                     >
                                       <StudentAvatar photoUrl={m.photoUrl} name={m.name} size="xs" />
-                                      <span>{m.name} ({cls?.name || 'Class'})</span>
+                                      <span className="flex flex-col leading-tight min-w-0">
+                                  <span className="font-bold text-xs">{m.name}</span>
+                                  <span className="text-[10px] font-medium opacity-70">
+                                    Reg: <span className="font-mono">{m.regNo}</span> · {cls?.name || 'Class'}
+                                  </span>
+                                </span>
                                       {isInactive && (
                                         <span className="text-[9px] px-1 py-0.2 bg-rose-100 text-rose-700 font-bold rounded">
                                           {m.status === 'AutoDeactivated' ? 'Auto-Deact' : 'Inactive'}
@@ -1047,6 +1090,13 @@ export const FamiliesView: React.FC = () => {
                   className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
                 <p className="text-[10px] text-slate-400 mt-1">Identifies the family; each ID can belong to only one family.</p>
+                {editingFamily && (editingFamily.memberStudentIds?.length || 0) > 0 &&
+                  formData.fatherNationalId.trim().toLowerCase() !== (editingFamily.fatherNationalId || '').trim().toLowerCase() && (
+                    <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 mt-1.5">
+                      Saving also changes the Father National ID on the {editingFamily.memberStudentIds.length} student
+                      {editingFamily.memberStudentIds.length === 1 ? '' : 's'} in this family.
+                    </p>
+                  )}
               </div>
 
               <div>
@@ -1207,17 +1257,6 @@ export const FamiliesView: React.FC = () => {
                                 </div>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const r = await removeStudentFromFamily(liveModalFamily.id, s.id);
-                                if (!r.success) showToast(r.error || 'Could not remove the student from the family.', 'error');
-                              }}
-                              className="text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer shrink-0 transition"
-                              title="Remove from family"
-                            >
-                              Remove
-                            </button>
                           </div>
                         );
                       })
@@ -1384,7 +1423,7 @@ export const FamiliesView: React.FC = () => {
                     <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 flex items-center gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                       <span>
-                        <strong>{selectedStudent.name}</strong> is currently linked to <strong>{selectedStudentOtherFamily.familyNo} ({selectedStudentOtherFamily.headName})</strong>. Linking will automatically transfer them to this family.
+                        <strong>{selectedStudent.name}</strong> is currently linked to <strong>{selectedStudentOtherFamily.familyNo} ({selectedStudentOtherFamily.headName})</strong>. Linking moves them to this family and sets their Father National ID to the family's.
                       </span>
                     </p>
                   )}
@@ -1406,6 +1445,51 @@ export const FamiliesView: React.FC = () => {
         );
       })()}
 
+      {/* Confirm moving a student into this family */}
+      {(() => {
+        const st = pendingLink ? students.find((x) => x.id === pendingLink.studentId) : undefined;
+        const fam = pendingLink ? families.find((f) => f.id === pendingLink.familyId) : undefined;
+        const oldFam = st?.familyId ? families.find((f) => f.id === st.familyId) : undefined;
+        const newCnic = fam?.fatherNationalId?.trim() || '';
+        const cnicChanges = !!st && !!newCnic && (st.fatherNationalId || '').trim().toLowerCase() !== newCnic.toLowerCase();
+        return (
+          <ConfirmModal
+            isOpen={!!pendingLink && !!st && !!fam}
+            title={oldFam && oldFam.id !== fam?.id ? 'Move student to this family' : 'Update student record'}
+            message={
+              st && fam ? (
+                <div className="space-y-2">
+                  {oldFam && oldFam.id !== fam.id && (
+                    <p>
+                      Move <strong className="text-slate-900">{st.name}</strong> from{' '}
+                      <strong>{oldFam.familyNo} ({oldFam.headName})</strong> to{' '}
+                      <strong>{fam.familyNo} ({fam.headName})</strong>?
+                    </p>
+                  )}
+                  {cnicChanges && (
+                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800">
+                      The student&apos;s Father National ID will change from{' '}
+                      <strong className="font-mono">{st.fatherNationalId || 'blank'}</strong> to{' '}
+                      <strong className="font-mono">{newCnic}</strong> so it matches the family.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                ''
+              )
+            }
+            confirmLabel="Confirm"
+            variant="warning"
+            onConfirm={() => {
+              const link = pendingLink;
+              setPendingLink(null);
+              if (link) void performLink(link.studentId, link.familyId);
+            }}
+            onClose={() => setPendingLink(null)}
+          />
+        );
+      })()}
+
       {/* Single Delete Family Confirmation Modal */}
       <ConfirmModal
         isOpen={!!familyToDelete}
@@ -1420,11 +1504,6 @@ export const FamiliesView: React.FC = () => {
                 </strong>
                 ?
               </p>
-              {familyToDelete.memberStudentIds?.length > 0 && (
-                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800">
-                  This will unlink <strong>{familyToDelete.memberStudentIds.length}</strong> student(s) from this family. The student records themselves will not be deleted.
-                </div>
-              )}
             </div>
           ) : (
             ''
@@ -1447,11 +1526,6 @@ export const FamiliesView: React.FC = () => {
               <strong className="text-slate-900">{selectedFamilyIds.length}</strong> selected family
               group record(s)?
             </p>
-            {totalLinkedStudentsInSelected > 0 && (
-              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800">
-                This will automatically unlink <strong>{totalLinkedStudentsInSelected}</strong> student member(s) across these families. The individual student records will remain intact.
-              </div>
-            )}
           </div>
         }
         confirmLabel={`Delete ${selectedFamilyIds.length} Families`}

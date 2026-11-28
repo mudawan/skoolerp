@@ -14,6 +14,7 @@ export interface ReceivePaymentInput {
   date: string;
   collectionId?: string;
   isBulkImport?: boolean;
+  source?: 'bank';
 }
 
 export interface ReceivePaymentHooks {
@@ -169,6 +170,7 @@ export async function receivePayments(
       transactionCount: createdTxns.length,
       notes: collectionNotes || `Payment collection receipt ${collectionNo}`,
       isBulkImport: input.isBulkImport || false,
+      source: input.source,
     };
 
     const writes: VoucherTxWrites = { voucherUpserts, newTransactions, newCollections: [newCollection] };

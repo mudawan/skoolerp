@@ -225,22 +225,12 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
 
                         {/* Grouped Options List */}
                         <div className="max-h-48 overflow-y-auto scroll-smooth p-1 divide-y divide-slate-100">
-                          {/* Group 1: Unassigned */}
-                          <div className="sticky top-0 bg-slate-100/95 backdrop-blur-xs px-2.5 py-1 text-[11px] font-bold text-emerald-800 rounded-md flex items-center justify-between z-10 my-0.5">
-                            <div className="flex items-center gap-1.5">
-                              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                              <span>Unassigned</span>
-                            </div>
-                            <span className="bg-emerald-200/80 text-emerald-900 px-1.5 py-0.2 text-[10px] rounded-full font-bold">
-                              {unassignedStudents.length}
-                            </span>
-                          </div>
-
-                          {unassignedStudents.length === 0 ? (
+                          {unassignedStudents.length === 0 && assignedStudents.length === 0 && (
                             <div className="p-2 text-center text-slate-400 text-[11px] italic">
-                              No unassigned students {studentSearchQuery ? 'matching search' : 'available'}
+                              No students {studentSearchQuery ? 'matching search' : 'available'}
                             </div>
-                          ) : (
+                          )}
+                          {unassignedStudents.length === 0 ? null : (
                             unassignedStudents.map((s) => {
                               const cls = classes.find((c) => c.id === s.classId);
                               const isSelected = asgnData.studentId === s.id;
@@ -278,22 +268,10 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                             })
                           )}
 
-                          {/* Group 2: Assigned - Update Assignment */}
-                          <div className="sticky top-0 bg-slate-100/95 backdrop-blur-xs px-2.5 py-1 text-[11px] font-bold text-amber-800 rounded-md flex items-center justify-between z-10 my-0.5 mt-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                              <span>Assigned</span>
-                            </div>
-                            <span className="bg-amber-200/80 text-amber-900 px-1.5 py-0.2 text-[10px] rounded-full font-bold">
-                              {assignedStudents.length}
-                            </span>
-                          </div>
-
-                          {assignedStudents.length === 0 ? (
-                            <div className="p-2 text-center text-slate-400 text-[11px] italic">
-                              No assigned students {studentSearchQuery ? 'matching search' : ''}
-                            </div>
-                          ) : (
+                          {unassignedStudents.length > 0 && assignedStudents.length > 0 && (
+                            <div className="my-1 border-t border-slate-200" />
+                          )}
+                          {assignedStudents.length === 0 ? null : (
                             assignedStudents.map((s) => {
                               const cls = classes.find((c) => c.id === s.classId);
                               const isSelected = asgnData.studentId === s.id;

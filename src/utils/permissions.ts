@@ -42,6 +42,11 @@ export const PERMISSION_CATEGORIES: PermissionCategoryInfo[] = [
     description: 'Buses, drivers, route stops, fare rates, and student passenger allocations',
   },
   {
+    id: 'attendance',
+    label: 'Daily Attendance',
+    description: 'Taking and reviewing daily student attendance, attendance reports, and school holidays',
+  },
+  {
     id: 'reports',
     label: 'Financial Reports',
     description: 'Class matrix registers, outstanding arrears summaries, and student fee ledgers',
@@ -258,6 +263,62 @@ export const ALL_PERMISSIONS: PermissionDefinition[] = [
     categoryLabel: 'Defaulters & Month Close',
     riskLevel: 'medium',
   },
+  {
+    id: 'fees.writeoff',
+    code: 'fees.writeoff',
+    name: 'Write Off Outstanding Fees',
+    description: "Write off a student's entire running outstanding balance with a recorded reason, and reverse a write-off.",
+    category: 'defaulters',
+    categoryLabel: 'Defaulters & Month Close',
+    riskLevel: 'high',
+  },
+
+  // Daily Attendance
+  {
+    id: 'attendance.view',
+    code: 'attendance.view',
+    name: 'View Attendance',
+    description: 'See saved attendance for any class and date.',
+    category: 'attendance',
+    categoryLabel: 'Daily Attendance',
+    riskLevel: 'low',
+  },
+  {
+    id: 'attendance.mark',
+    code: 'attendance.mark',
+    name: 'Take Attendance',
+    description: 'Take and save the daily attendance of a class, and change that same day marks.',
+    category: 'attendance',
+    categoryLabel: 'Daily Attendance',
+    riskLevel: 'medium',
+  },
+  {
+    id: 'attendance.edit',
+    code: 'attendance.edit',
+    name: 'Edit Past Attendance',
+    description: 'Change attendance saved on an earlier day.',
+    category: 'attendance',
+    categoryLabel: 'Daily Attendance',
+    riskLevel: 'high',
+  },
+  {
+    id: 'attendance.report',
+    code: 'attendance.report',
+    name: 'Attendance Reports',
+    description: 'Open the monthly register, absentee lists and export them.',
+    category: 'attendance',
+    categoryLabel: 'Daily Attendance',
+    riskLevel: 'low',
+  },
+  {
+    id: 'attendance.manage',
+    code: 'attendance.manage',
+    name: 'Manage Attendance',
+    description: 'Set school holidays and clear the attendance of a class for a day.',
+    category: 'attendance',
+    categoryLabel: 'Daily Attendance',
+    riskLevel: 'high',
+  },
 
   // 8. Transport Fleet
   {
@@ -471,6 +532,14 @@ export const SPECIALTY_PRESETS: SpecialtyPreset[] = [
       'families.manage',
       'classes.view',
     ],
+  },
+  {
+    id: 'attendance_controller',
+    name: 'Attendance Controller',
+    badge: 'Daily Attendance',
+    role: 'Custom',
+    description: 'Takes the daily attendance of any class (shared teacher login) and views attendance reports. No access to fees or student records.',
+    permissions: ['attendance.view', 'attendance.mark', 'attendance.report'],
   },
   {
     id: 'transport_manager',

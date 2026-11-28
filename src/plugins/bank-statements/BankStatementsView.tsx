@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Ban,
+  Banknote,
   Building2,
   Check,
   CheckCircle2,
@@ -16,6 +17,7 @@ import {
   Lock,
   RotateCcw,
   Search,
+  QrCode,
   Tag,
   Trash2,
   Undo2,
@@ -26,12 +28,15 @@ import {
 import { useApp } from '../../context/AppContext';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { StudentAvatar } from '../../components/StudentAvatar';
+import { BankScanModal } from './BankScanModal';
+import { CashierDepositModal } from './CashierDepositModal';
 import { ConfirmModal } from '../../components/ConfirmModal';
 import { THEME_COLOR_PRESETS } from '../../utils/themeConfig';
 import { formatCurrency, formatMonthName } from '../../utils/feeMath';
 import { bsApi, fileToBase64 } from './api';
 import type {
   ApplyPreview,
+  CashierUndeposited,
   DeletePlan,
   PaymentMode,
   StatementTxRow,
@@ -40,7 +45,7 @@ import type {
 } from './shared';
 import { NumericInput } from '../../components/NumericInput';
 
-type Tab = 'open' | 'applied' | 'ignored';
+type Tab = 'open' | 'applied' | 'deposit' | 'ignored';
 
 const isTyping = (t: EventTarget | null) => {
   const el = t as HTMLElement | null;
@@ -48,7 +53,7 @@ const isTyping = (t: EventTarget | null) => {
 };
 
 export const BankStatementsView: React.FC = () => {
-  const { activeMonth, isMonthLocked, showToast, refreshFromServer, themeConfig } = useApp();
+  const { activeMonth, isMonthLocked, showToast, refreshFromServer, themeConfig, currentUser } = useApp();
   const preset = THEME_COLOR_PRESETS[themeConfig?.color || 'teal'] || THEME_COLOR_PRESETS.teal;
   const locked = isMonthLocked(activeMonth);
 
@@ -89,11 +94,14 @@ export const BankStatementsView: React.FC = () => {
   const [pickerTx, setPickerTx] = useState<StatementTxRow | null>(null);
   const [pickerQ, setPickerQ] = useState('');
   const [pickerResults, setPickerResults] = useState<Suggestion[]>([]);
+  const [scanTx, setScanTx] = useState<StatementTxRow | null>(null);
   const [pickerActive, setPickerActive] = useState(0);
   const [pickerLoading, setPickerLoading] = useState(false);
   const pickerSeq = useRef(0);
 
   // Ignore prompt + apply dialog
+  const [depositTx, setDepositTx] = useState<StatementTxRow | null>(null);
+  const [undeposited, setUndeposited] = useState<CashierUndeposited | null>(null);
   const [ignoreTx, setIgnoreTx] = useState<StatementTxRow | null>(null);
   const [ignoreReason, setIgnoreReason] = useState('');
   const [applyOpen, setApplyOpen] = useState(false);
@@ -140,6 +148,8 @@ export const BankStatementsView: React.FC = () => {
         const s = await bsApi.suggestions(id);
         if (s.success) setSuggestions(s.suggestions);
       }
+      const dep = await bsApi.undeposited();
+      if (dep.success) setUndeposited(dep.undeposited);
       setLoadingRows(false);
     },
     [showToast]
@@ -272,19 +282,40 @@ export const BankStatementsView: React.FC = () => {
     });
   }, [rows]);
 
-  const assign = async (tx: StatementTxRow, studentId: string, split?: { duesAmount?: number; fineAmount?: number }) => {
+  const assign = async (tx: StatementTxRow, studentId: string, split?: { duesAmount?: number; fineAmount?: number }, scannedVoucherNo?: string) => {
     if (locked) {
       showToast('Fee books for this month are locked. Student allocations cannot be modified.', 'error');
       return false;
     }
     const done = await exclusive(async () => {
       setBusyTx(tx.id);
-      const r = await bsApi.assign(tx.id, studentId, split);
+      const r = await bsApi.assign(tx.id, studentId, split, scannedVoucherNo);
       if (!r.success) {
         setBusyTx(null);
         showToast(r.error, 'error');
         return false;
       }
+      await reloadAll();
+      setBusyTx(null);
+      return true;
+    });
+    return done === true;
+  };
+
+  const confirmDeposit = async (tx: StatementTxRow, date: string) => {
+    if (locked) {
+      showToast('Fee books for this month are locked. Deposits cannot be recorded.', 'error');
+      return false;
+    }
+    const done = await exclusive(async () => {
+      setBusyTx(tx.id);
+      const r = await bsApi.confirmDeposit(tx.id, date);
+      if (!r.success) {
+        setBusyTx(null);
+        showToast(r.error, 'error');
+        return false;
+      }
+      showToast(`Recorded as the school cashier's deposit of ${date}.`, 'success');
       await reloadAll();
       setBusyTx(null);
       return true;
@@ -470,7 +501,7 @@ export const BankStatementsView: React.FC = () => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!selected || pickerTx || applyOpen || ignoreTx || uploadToDelete) return;
+      if (!selected || pickerTx || scanTx || depositTx || applyOpen || ignoreTx || uploadToDelete) return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         if (!locked) void openApply();
@@ -488,7 +519,13 @@ export const BankStatementsView: React.FC = () => {
         if (e.key === 'Enter' || e.key === '/') {
           e.preventDefault();
           openPicker(tx);
-        } else if (['1', '2', '3'].includes(e.key)) {
+        } else if (e.key === 's' && tx.status === 'pending') {
+          e.preventDefault();
+          setScanTx(tx);
+        } else if (e.key === 'c' && tx.status === 'pending') {
+          e.preventDefault();
+          setDepositTx(tx);
+        } else if (['1', '2', '3', '4', '5'].includes(e.key)) {
           const s = suggestions[tx.id]?.[Number(e.key) - 1];
           if (s) {
             e.preventDefault();
@@ -513,6 +550,7 @@ export const BankStatementsView: React.FC = () => {
   const pendingCount = selected?.counts.pending || 0;
   const appliedCount = selected?.counts.applied || 0;
   const ignoredCount = selected?.counts.ignored || 0;
+  const depositCount = selected?.counts.deposit || 0;
   const openTodoCount = pendingCount + assignedCount;
 
   return (
@@ -865,7 +903,8 @@ export const BankStatementsView: React.FC = () => {
                       (selected.amounts.pending || 0) +
                         (selected.amounts.assigned || 0) +
                         (selected.amounts.applied || 0) +
-                        (selected.amounts.ignored || 0)
+                        (selected.amounts.ignored || 0) +
+                        (selected.amounts.deposit || 0)
                     )}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
@@ -904,6 +943,18 @@ export const BankStatementsView: React.FC = () => {
                 </div>
               </div>
 
+              {undeposited && undeposited.count > 0 && (
+                <div className="mt-3 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  <Banknote className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>
+                    School cashier cash not yet matched to a bank deposit:{' '}
+                    <span className="font-bold font-mono">{formatCurrency(undeposited.total)}</span> from {undeposited.count} payment
+                    {undeposited.count === 1 ? '' : 's'}
+                    {undeposited.oldestDate ? `, oldest ${undeposited.oldestDate}` : ''}.
+                  </span>
+                </div>
+              )}
+
               {/* Warnings Callout */}
               {selected.warnings.length > 0 && (
                 <div className="mt-3 rounded-xl border border-amber-200/80 bg-amber-50/70 p-3 text-xs text-amber-900 shadow-2xs">
@@ -932,6 +983,7 @@ export const BankStatementsView: React.FC = () => {
                 {([
                   ['open', `To Do (${openTodoCount})`],
                   ['applied', `Posted (${appliedCount})`],
+                  ['deposit', `Cashier Deposits (${depositCount})`],
                   ['ignored', `Ignored (${ignoredCount})`],
                 ] as Array<[Tab, string]>).map(([id, label]) => (
                   <button
@@ -990,6 +1042,14 @@ export const BankStatementsView: React.FC = () => {
                   <span>accept match</span>
                 </div>
                 <div className="flex items-center gap-1">
+                  <kbd className="px-1.5 py-0.5 bg-white border border-slate-200 rounded font-mono text-[10px] text-slate-700 shadow-2xs">S</kbd>
+                  <span>scan voucher</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <kbd className="px-1.5 py-0.5 bg-white border border-slate-200 rounded font-mono text-[10px] text-slate-700 shadow-2xs">C</kbd>
+                  <span>cashier deposit</span>
+                </div>
+                <div className="flex items-center gap-1">
                   <kbd className="px-1.5 py-0.5 bg-white border border-slate-200 rounded font-mono text-[10px] text-slate-700 shadow-2xs">U</kbd>
                   <span>unassign</span>
                 </div>
@@ -1040,16 +1100,14 @@ export const BankStatementsView: React.FC = () => {
                       <tr>
                         <th className="px-3 py-3 font-bold w-12 text-center">#</th>
                         <th className="px-4 py-3 font-bold w-28">Date</th>
-                        <th className="px-4 py-3 font-bold text-right w-32">Credit Amount</th>
+                        <th className="px-4 py-3 font-bold text-right w-32">Amount</th>
                         <th className="px-4 py-3 font-bold min-w-[240px]">Bank Narration &amp; Ref</th>
-                        <th className="px-4 py-3 font-bold min-w-[280px]">
-                          {tab === 'open' ? 'Student Allocation' : tab === 'applied' ? 'Receipt & Allocation' : 'Ignore Reason'}
+                        <th className="px-4 py-3 font-bold min-w-[320px]">
+                          {tab === 'open' ? 'Student Allocation' : tab === 'applied' ? 'Receipt & Allocation' : tab === 'deposit' ? 'Cashier Deposit' : 'Ignore Reason'}
                         </th>
-                        <th className="px-3 py-3 font-bold min-w-[170px]">Payment Method</th>
-                        <th className="px-3 py-3 font-bold text-right w-28">Base Dues</th>
-                        <th className="px-3 py-3 font-bold text-right w-24">Late Fine</th>
-                        <th className="px-3 py-3 font-bold text-center w-36">Split Status</th>
-                        <th className="px-4 py-3 font-bold text-right w-24">Actions</th>
+                        <th className="px-3 py-3 font-bold min-w-[150px]">Payment Method</th>
+                        <th className="px-3 py-3 font-bold text-right w-28">Fee</th>
+                        <th className="px-3 py-3 font-bold text-right w-24">Fine</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
@@ -1097,7 +1155,7 @@ export const BankStatementsView: React.FC = () => {
                             </td>
 
                             {/* Allocation / Target Column */}
-                            <td className="px-4 py-3 min-w-[280px]">
+                            <td className="px-4 py-3 min-w-[320px]">
                               {tab === 'open' && (
                                 <AssignCell
                                   tx={tx}
@@ -1111,6 +1169,8 @@ export const BankStatementsView: React.FC = () => {
                                     })
                                   }
                                   onOpen={() => openPicker(tx)}
+                                  onScan={() => setScanTx(tx)}
+                                  onDeposit={() => setDepositTx(tx)}
                                 />
                               )}
 
@@ -1119,6 +1179,7 @@ export const BankStatementsView: React.FC = () => {
                                   <div className="flex items-center gap-2">
                                     <StudentAvatar name={tx.studentName || 'Student'} size="xs" />
                                     <span className="font-bold text-slate-900">{tx.studentName}</span>
+                                    {tx.matchedVia === 'qr' && <QrBadge voucherNo={tx.matchedVoucherNo} />}
                                     <span className="font-mono text-slate-500">({tx.studentRegNo})</span>
                                   </div>
                                   {tx.collectionMissing ? (
@@ -1136,16 +1197,111 @@ export const BankStatementsView: React.FC = () => {
                                 </div>
                               )}
 
+                              {tab === 'deposit' && (
+                                <div className="text-xs space-y-1">
+                                  <div className="flex items-center gap-2 font-bold text-slate-900">
+                                    <Banknote className="w-4 h-4 text-teal-700 shrink-0" />
+                                    <span>School cashier deposit</span>
+                                  </div>
+                                  {tx.deposit?.broken ? (
+                                    <div className="inline-flex items-center gap-1 text-amber-700 font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200 text-[11px]">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      Linked payments changed ({formatCurrency(tx.deposit.total)} of {formatCurrency(tx.amount)}). Undo and link again.
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-emerald-800 font-medium">
+                                      Collected <span className="font-mono font-bold">{tx.deposit?.date}</span> · {tx.deposit?.count} payment{tx.deposit?.count === 1 ? '' : 's'}
+                                    </div>
+                                  )}
+                                  {tx.ignoreReason && <div className="text-[11px] text-slate-500">Note: {tx.ignoreReason}</div>}
+                                </div>
+                              )}
+
                               {tab === 'ignored' && (
                                 <div className="text-xs text-slate-600 flex items-center gap-1.5">
                                   <Ban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                   <span>{tx.ignoreReason || 'Excluded from fee collections'}</span>
                                 </div>
                               )}
+
+                              {/* Row actions: below a divider line, icons only */}
+                              {(tab === 'open' ||
+                                tab === 'deposit' ||
+                                tab === 'ignored' ||
+                                (tab === 'applied' && tx.collectionMissing)) && (
+                                <div className="mt-2 pt-2 border-t border-slate-200 flex items-center gap-1">
+                                  {tab === 'open' && isAssigned && (
+                                    <button
+                                      type="button"
+                                      disabled={locked}
+                                      title={locked ? 'Cannot unassign student in a locked month' : 'Clear student assignment (U)'}
+                                      aria-label="Clear student assignment"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void unassign(tx);
+                                      }}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400 transition cursor-pointer"
+                                    >
+                                      <Undo2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  {tab === 'open' && (
+                                    <button
+                                      type="button"
+                                      disabled={locked}
+                                      title={locked ? 'Cannot exclude transaction in a locked month' : 'Exclude (not a fee payment) (I)'}
+                                      aria-label="Exclude transaction"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setIgnoreTx(tx);
+                                      }}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400 transition cursor-pointer"
+                                    >
+                                      <Ban className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  {tab === 'deposit' && (
+                                    <button
+                                      type="button"
+                                      disabled={locked}
+                                      title={locked ? 'Cannot change deposits in a locked month' : 'Undo this deposit link and return the credit to To Do'}
+                                      aria-label="Undo deposit link"
+                                      onClick={() => void simple(bsApi.undoDeposit, tx)}
+                                      className="p-1.5 rounded-lg text-teal-700 hover:bg-teal-50 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                                    >
+                                      <Undo2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  {tab === 'ignored' && (
+                                    <button
+                                      type="button"
+                                      disabled={locked}
+                                      title={locked ? 'Cannot restore transactions in a locked month' : 'Restore to Todo'}
+                                      aria-label="Restore to Todo"
+                                      onClick={() => void simple(bsApi.unignore, tx)}
+                                      className="p-1.5 rounded-lg text-teal-700 hover:bg-teal-50 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                                    >
+                                      <Undo2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  {tab === 'applied' && tx.collectionMissing && (
+                                    <button
+                                      type="button"
+                                      disabled={locked}
+                                      title={locked ? 'Cannot reopen transaction in a locked month' : 'Reopen'}
+                                      aria-label="Reopen"
+                                      onClick={() => void simple(bsApi.reopen, tx)}
+                                      className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </td>
 
                             {/* Payment method: chosen with the student; preselected from the narration until the operator picks one */}
-                            <td className="px-3 py-3 min-w-[170px]">
+                            <td className="px-3 py-3 min-w-[150px]">
                               {tab === 'open' ? (
                                 <div>
                                   <select
@@ -1153,7 +1309,7 @@ export const BankStatementsView: React.FC = () => {
                                     value={tx.paymentMode}
                                     disabled={locked || busyTx === tx.id}
                                     onChange={(e) => void changeMode(tx, e.target.value as PaymentMode)}
-                                    className={`w-full border rounded-lg px-2 py-1.5 text-xs font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 disabled:opacity-50 ${
+                                    className={`w-32 border rounded-lg px-1.5 py-1.5 text-xs font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 disabled:opacity-50 ${
                                       tx.paymentModeGuessed ? 'border-dashed border-slate-300 text-slate-500' : 'border-slate-300 text-slate-800'
                                     }`}
                                   >
@@ -1163,6 +1319,8 @@ export const BankStatementsView: React.FC = () => {
                                   </select>
                                   {tx.paymentModeGuessed}
                                 </div>
+                              ) : tab === 'deposit' ? (
+                                <span className="text-[11px] font-semibold text-slate-700">School Cashier</span>
                               ) : tab === 'applied' ? (
                                 <span className="text-[11px] font-semibold text-slate-700">
                                   {tx.paymentMode === 'OnlineTransfer' ? 'Online Transfer' : tx.paymentMode === 'SchoolCashier' ? 'School Cashier' : 'Bank Deposit'}
@@ -1180,58 +1338,6 @@ export const BankStatementsView: React.FC = () => {
                               onUpdateSplit={(d, f) => void updateSplit(tx, d, f)}
                             />
 
-                            {/* Actions Column */}
-                            <td className="px-4 py-3 text-right whitespace-nowrap">
-                              {tab === 'open' && (
-                                <div className="flex items-center justify-end gap-1">
-                                  {isAssigned && (
-                                    <button
-                                      type="button"
-                                      disabled={locked}
-                                      title={locked ? "Cannot unassign student in a locked month" : "Clear student assignment (U)"}
-                                      onClick={() => void unassign(tx)}
-                                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400 transition cursor-pointer"
-                                    >
-                                      <Undo2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    disabled={locked}
-                                    title={locked ? "Cannot exclude transaction in a locked month" : "Exclude (not a fee payment) (I)"}
-                                    onClick={() => setIgnoreTx(tx)}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400 transition cursor-pointer"
-                                  >
-                                    <Ban className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              )}
-
-                              {tab === 'ignored' && (
-                                <button
-                                  type="button"
-                                  disabled={locked}
-                                  title={locked ? "Cannot restore transactions in a locked month" : "Restore to Todo"}
-                                  onClick={() => void simple(bsApi.unignore, tx)}
-                                  className="text-xs font-bold text-teal-700 hover:text-teal-800 hover:underline disabled:opacity-35 disabled:cursor-not-allowed disabled:no-underline cursor-pointer"
-                                >
-                                  Restore to Todo
-                                </button>
-                              )}
-
-                              {tab === 'applied' && tx.collectionMissing && (
-                                <button
-                                  type="button"
-                                  disabled={locked}
-                                  title={locked ? "Cannot reopen transaction in a locked month" : "Reopen"}
-                                  onClick={() => void simple(bsApi.reopen, tx)}
-                                  className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 hover:text-amber-800 hover:underline disabled:opacity-35 disabled:cursor-not-allowed disabled:no-underline cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                  Reopen
-                                </button>
-                              )}
-                            </td>
                           </tr>
                         );
                       })}
@@ -1297,6 +1403,23 @@ export const BankStatementsView: React.FC = () => {
         }
         variant="danger"
       />
+
+      {depositTx && (
+        <CashierDepositModal tx={depositTx} onClose={() => setDepositTx(null)} onConfirm={(date) => confirmDeposit(depositTx, date)} />
+      )}
+
+      {scanTx && (
+        <BankScanModal
+          tx={scanTx}
+          institutionId={currentUser?.institutionId}
+          onClose={() => setScanTx(null)}
+          onAssign={async (sg) => {
+            const ok = await assign(scanTx, sg.studentId, { duesAmount: sg.suggestedDues, fineAmount: sg.suggestedFine }, sg.voucher?.voucherNo);
+            if (ok) setFocus((f) => Math.min(f + 1, Math.max(0, rows.length - 1)));
+            return ok;
+          }}
+        />
+      )}
 
       {/* Student Picker Slide-Over Drawer */}
       {pickerTx && (
@@ -1703,7 +1826,20 @@ interface AssignCellProps {
   disabled?: boolean;
   onAccept: (s: Suggestion) => void;
   onOpen: () => void;
+  onScan: () => void;
+  onDeposit: () => void;
 }
+
+/** Small tag shown on a credit that was matched by scanning a voucher QR code. */
+const QrBadge: React.FC<{ voucherNo?: string | null }> = ({ voucherNo }) => (
+  <span
+    className="inline-flex items-center gap-0.5 text-[9px] font-bold text-teal-800 bg-white border border-teal-300 px-1 rounded"
+    title={voucherNo ? `Matched by scanning voucher ${voucherNo}` : 'Matched by scanning a voucher QR code'}
+  >
+    <QrCode className="w-2.5 h-2.5" />
+    QR
+  </span>
+);
 
 const AssignCell: React.FC<AssignCellProps> = ({
   tx,
@@ -1712,6 +1848,8 @@ const AssignCell: React.FC<AssignCellProps> = ({
   disabled = false,
   onAccept,
   onOpen,
+  onScan,
+  onDeposit,
 }) => {
   if (disabled) {
     if (tx.status === 'assigned') {
@@ -1722,6 +1860,7 @@ const AssignCell: React.FC<AssignCellProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="font-bold text-slate-800 text-xs truncate">{tx.studentName}</span>
               <span className="font-mono text-[10px] text-slate-500 font-semibold">{tx.studentRegNo}</span>
+              {tx.matchedVia === 'qr' && <QrBadge voucherNo={tx.matchedVoucherNo} />}
             </div>
             {tx.studentClass && <div className="text-[10px] text-slate-500">{tx.studentClass}</div>}
           </div>
@@ -1754,6 +1893,7 @@ const AssignCell: React.FC<AssignCellProps> = ({
           <div className="flex items-center gap-1.5">
             <span className="font-bold text-teal-900 text-xs truncate">{tx.studentName}</span>
             <span className="font-mono text-[10px] text-teal-700 font-semibold">{tx.studentRegNo}</span>
+            {tx.matchedVia === 'qr' && <QrBadge voucherNo={tx.matchedVoucherNo} />}
           </div>
           {tx.studentClass && <div className="text-[10px] text-teal-700/80">{tx.studentClass}</div>}
           {tx.voucherDueDate && (
@@ -1779,7 +1919,7 @@ const AssignCell: React.FC<AssignCellProps> = ({
     );
   }
 
-  const shown = focused ? suggestions.slice(0, 3) : suggestions.slice(0, 1);
+  const shown = suggestions.slice(0, 5);
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -1791,8 +1931,8 @@ const AssignCell: React.FC<AssignCellProps> = ({
             e.stopPropagation();
             onAccept(s);
           }}
-          title={s.reasons.join(' · ')}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs cursor-pointer shadow-2xs transition ${
+          title={[`${s.name} (${s.regNo})`, ...s.reasons].join(' · ')}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs cursor-pointer shadow-2xs transition ${
             s.isOverdue
               ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-100 hover:border-amber-400'
               : 'border-slate-200 bg-white hover:border-teal-500 hover:bg-teal-50/70'
@@ -1803,8 +1943,7 @@ const AssignCell: React.FC<AssignCellProps> = ({
               {i + 1}
             </kbd>
           )}
-          <span className="font-semibold text-slate-800">{s.name}</span>
-          <span className="font-mono text-slate-400 text-[11px]">{s.regNo}</span>
+          <span className="font-mono font-semibold text-slate-800 text-[11px]">{s.regNo}</span>
           {s.isOverdue && s.suggestedFine ? (
             <span className="text-[10px] font-bold text-amber-700 bg-amber-200/60 px-1 rounded">
               +Rs.{s.suggestedFine} fine
@@ -1820,6 +1959,30 @@ const AssignCell: React.FC<AssignCellProps> = ({
       >
         <Search className="w-3 h-3" />
         <span>{suggestions.length ? 'More...' : 'Find student'}</span>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onScan();
+        }}
+        className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-teal-700 hover:bg-teal-50 hover:text-teal-800 border border-transparent hover:border-teal-200 transition cursor-pointer"
+        title="Match by scanning the voucher QR code (S)"
+        aria-label="Match by scanning the voucher QR code"
+      >
+        <QrCode className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDeposit();
+        }}
+        className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-teal-700 hover:bg-teal-50 hover:text-teal-800 border border-transparent hover:border-teal-200 transition cursor-pointer"
+        title="This is the school cashier's deposit (C)"
+        aria-label="Mark as the school cashier's deposit"
+      >
+        <Banknote className="w-4 h-4" />
       </button>
     </div>
   );
@@ -1855,16 +2018,20 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
     }
   }, [currentDues, currentFine, isEditing]);
 
+  if (tx.status === 'deposit') {
+    return (
+      <>
+        <td className="px-3 py-3 text-right font-mono text-slate-300 select-none">—</td>
+        <td className="px-3 py-3 text-right font-mono text-slate-300 select-none">—</td>
+      </>
+    );
+  }
+
   if (!isAssigned && !isApplied) {
     return (
       <>
         <td className="px-3 py-3 text-right font-mono text-slate-300 select-none">—</td>
         <td className="px-3 py-3 text-right font-mono text-slate-300 select-none">—</td>
-        <td className="px-3 py-3 text-center text-[11px] text-slate-400 select-none">
-          <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 font-medium text-[10px]">
-            Unallocated
-          </span>
-        </td>
       </>
     );
   }
@@ -1883,12 +2050,6 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
           ) : (
             <span className="text-slate-400">Rs. 0</span>
           )}
-        </td>
-        <td className="px-3 py-3 text-center">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-            Posted
-          </span>
         </td>
       </>
     );
@@ -1921,7 +2082,7 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
 
   return (
     <>
-      {/* Base Dues Input Cell */}
+      {/* Fee Input Cell */}
       <td className="px-3 py-3 text-right whitespace-nowrap">
         <div className="relative inline-flex items-center">
           <span className="absolute left-2 text-[10px] text-slate-400 font-mono select-none">Rs.</span>
@@ -1950,8 +2111,9 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
         </div>
       </td>
 
-      {/* Late Fine Input Cell */}
+      {/* Fine Input Cell */}
       <td className="px-3 py-3 text-right whitespace-nowrap">
+        <div className="flex items-center justify-end gap-1">
         <div className="relative inline-flex items-center">
           <span className="absolute left-2 text-[10px] text-slate-400 font-mono select-none">Rs.</span>
           <NumericInput
@@ -1979,37 +2141,7 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
             }`}
           />
         </div>
-      </td>
-
-      {/* Split Status & Quick Adjust Cell */}
-      <td className="px-3 py-3 text-center whitespace-nowrap">
-        <div className="flex items-center justify-center gap-1.5">
-          {isOverAllocated ? (
-            <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300"
-              title={`Total allocated (Rs. ${totalAllocated}) exceeds transaction credit (Rs. ${tx.amount}) by Rs. ${Math.abs(diff)}`}
-            >
-              <AlertCircle className="w-3 h-3 text-rose-600" />
-              Exceeds: +Rs.{Math.abs(diff)}
-            </span>
-          ) : isBalanced ? (
-            <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200"
-              title="Transaction credit perfectly covers allocated dues and fine"
-            >
-              <Check className="w-3 h-3 text-emerald-600" />
-              Balanced
-            </span>
-          ) : (
-            <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200"
-              title={`Unallocated Rs. ${diff} will be held as advance credit in student ledger`}
-            >
-              +Rs.{diff} Adv
-            </span>
-          )}
-
-          {/* Quick Preset Actions Dropdown */}
+        {/* Quick Preset Actions Dropdown */}
           <div className="relative group inline-block text-left">
             <button
               type="button"
@@ -2051,7 +2183,17 @@ const DuesFineSplitCells: React.FC<DuesFineSplitCellsProps> = ({
             </div>
           </div>
         </div>
+        {isOverAllocated ? (
+          <div className="mt-1 text-[10px] font-bold text-rose-700" title={`Total allocated (Rs. ${totalAllocated}) exceeds transaction credit (Rs. ${tx.amount})`}>
+            Exceeds: +Rs.{Math.abs(diff)}
+          </div>
+        ) : !isBalanced ? (
+          <div className="mt-1 text-[10px] font-bold text-blue-700" title={`Unallocated Rs. ${diff} will be held as advance credit in the student ledger`}>
+            +Rs.{diff} Adv
+          </div>
+        ) : null}
       </td>
+
     </>
   );
 };

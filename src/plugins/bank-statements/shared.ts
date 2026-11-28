@@ -4,7 +4,7 @@
 export const FEE_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 /** `duplicate` rows exist only to record that an upload contained an already-known transaction. */
-export type StatementTxStatus = 'pending' | 'assigned' | 'applied' | 'ignored' | 'duplicate';
+export type StatementTxStatus = 'pending' | 'assigned' | 'applied' | 'ignored' | 'duplicate' | 'deposit';
 
 export type PaymentMode = 'BankDeposit' | 'OnlineTransfer' | 'SchoolCashier';
 
@@ -35,8 +35,8 @@ export interface StatementUploadSummary {
   uploadedBy: string | null;
   uploadedByName: string | null;
   uploadedAt: string;
-  counts: { pending: number; assigned: number; applied: number; ignored: number };
-  amounts: { pending: number; assigned: number; applied: number; ignored: number };
+  counts: { pending: number; assigned: number; applied: number; ignored: number; deposit: number };
+  amounts: { pending: number; assigned: number; applied: number; ignored: number; deposit: number };
 }
 
 export interface StatementTxRow {
@@ -63,6 +63,12 @@ export interface StatementTxRow {
   paymentMode: PaymentMode;
   /** True while paymentMode is only the guess from the narration (nothing chosen/saved yet). */
   paymentModeGuessed: boolean;
+  /** 'qr' when the student was matched by scanning a voucher QR code; null for any other assignment. */
+  matchedVia: 'qr' | null;
+  /** The voucher number that was scanned, when matchedVia is 'qr'. */
+  matchedVoucherNo: string | null;
+  /** Set when this credit is a cashier deposit: the collection date it covers and what it is linked to now. */
+  deposit?: { date: string | null; count: number; total: number; /** Linked payments changed or disappeared since. */ broken: boolean } | null;
   collectionId: string | null;
   collectionNo: string | null;
   /** Applied, but the collection it created has since been deleted/reversed. */
@@ -120,6 +126,7 @@ export interface ApplyPreviewRow {
   /** Amount above what the voucher still owes; the fee engine holds it as advance credit. */
   excess: number;
   paymentMode: PaymentMode;
+  matchedVia: 'qr' | null;
   ready: boolean;
   blockedReason: string | null;
 }
@@ -158,4 +165,20 @@ export interface DeletePlan {
   lockedMonths: string[];
   foreignPayments: number;
   blockedReason: string | null;
+}
+
+/** SchoolCashier payments of one collection date that no deposit covers yet. */
+export interface CashierDepositGroup {
+  date: string;
+  count: number;
+  total: number;
+  /** The date's total equals the bank credit exactly. */
+  exact: boolean;
+  payments: Array<{ id: string; studentName: string | null; studentRegNo: string | null; amount: number; collectionNo: string | null }>;
+}
+
+export interface CashierUndeposited {
+  count: number;
+  total: number;
+  oldestDate: string | null;
 }

@@ -1,39 +1,60 @@
-import type { FeeVoucher } from '../types';
 import { isPaymentMode, DEFAULT_PAYMENT_MODE, type PaymentMode } from './paymentMode';
 import { readScannedVoucherNo } from './voucherQr';
 
-export type ScanCheck = { ok: true; voucher: FeeVoucher } | { ok: false; reason: string };
+/** What the server says about a scanned voucher (server/voucher-scan.ts). It is the whole row: nothing else is looked up. */
+export interface ScannedVoucherInfo {
+  voucherId: string;
+  voucherNo: string;
+  studentId: string;
+  studentName: string;
+  regNo: string;
+  className: string | null;
+  month: string;
+  netDue: number;
+  amountPaid: number;
+  status: string;
+}
 
-/** Decides whether a scanned code can be added to the collection list. Nothing is written here. */
-export function checkScannedVoucher(
-  raw: string,
-  vouchers: FeeVoucher[],
-  alreadyInList: string[],
-  isMonthLocked: (month: string) => boolean,
-  formatMonth: (month: string) => string = (m) => m
-): ScanCheck {
+export type ScanPrecheck = { ok: true; code: string } | { ok: false; reason: string };
+
+/**
+ * The only checks made on the screen: the code is not empty and is not already in the list. Whether the voucher
+ * exists and may take a payment is decided by the server, so every scan screen follows the same rules.
+ */
+export function precheckScan(raw: string, inList: { voucherNo: string }[]): ScanPrecheck {
   const code = readScannedVoucherNo(raw);
   if (!code) return { ok: false, reason: 'Empty scan.' };
   const wanted = code.toLowerCase();
-  const voucher = vouchers.find((v) => (v.voucherNo || '').toLowerCase() === wanted);
-  if (!voucher) {
-    return { ok: false, reason: `No voucher "${code}" found. It may belong to a closed month or another school.` };
-  }
-  const label = voucher.voucherNo;
-  if (alreadyInList.includes(voucher.id)) return { ok: false, reason: `${label} is already in the list.` };
-  if (voucher.status === 'Reversed') return { ok: false, reason: `${label} was reversed and cannot accept payment.` };
-  if (voucher.status === 'Carried') return { ok: false, reason: `${label} was carried forward; collect against the newer voucher.` };
-  if (isMonthLocked(voucher.month)) return { ok: false, reason: `${formatMonth(voucher.month)} is closed for ${label}.` };
-  const remaining = Math.max(0, (voucher.netDue || 0) - (voucher.amountPaid || 0));
-  if (voucher.status === 'Paid' || remaining <= 0) return { ok: false, reason: `${label} is already paid.` };
-  if (vouchers.some((v) => v.studentId === voucher.studentId && v.status !== 'Reversed' && v.month > voucher.month)) {
-    return { ok: false, reason: `${label} is not the student's latest voucher.` };
-  }
-  return { ok: true, voucher };
+  if (inList.some((r) => (r.voucherNo || '').toLowerCase() === wanted)) return { ok: false, reason: `${code} is already in the list.` };
+  return { ok: true, code };
 }
 
+/** One voucher in the Scan & Collect list, as sent to the context to be recorded. */
+export interface ScanCollectRow {
+  voucherId: string;
+  voucherNo: string;
+  studentId: string;
+  month: string;
+  netDue: number;
+  amountPaid: number;
+  fine: number;
+  /** The amount received for an already-paid voucher; ignored while a balance remains. */
+  amount?: number;
+  date: string;
+  paymentMode: PaymentMode;
+}
+
+type Balance = { netDue: number; amountPaid: number };
+
+/** True when the voucher has no balance left, so the operator must type the amount received. */
+export const isSettled = (v: Balance): boolean => (v.netDue || 0) - (v.amountPaid || 0) <= 0;
+
 /** Amount still due on a voucher, as printed on it (already rounded when it was issued). */
-export const voucherRemaining = (v: FeeVoucher): number => Math.max(0, (v.netDue || 0) - (v.amountPaid || 0));
+export const voucherRemaining = (v: Balance): number => Math.max(0, (v.netDue || 0) - (v.amountPaid || 0));
+
+/** Base amount collected for a list row: the remaining balance, or what the operator typed for a settled voucher. */
+export const rowBaseAmount = (v: Balance, typedAmount: string): number =>
+  isSettled(v) ? Math.max(0, Number(typedAmount) || 0) : voucherRemaining(v);
 
 // ---- Remembered window settings (browser storage, per school) ------------------------------------------
 export interface ScanSettings {
@@ -71,6 +92,28 @@ export function saveScanSettings(storage: StorageLike | undefined, key: string, 
     storage?.setItem(key, JSON.stringify(s));
   } catch {
     /* storage unavailable or full: the window still works, it just forgets next time */
+  }
+}
+
+/**
+ * Bank statements scan popup: whether the operator left the camera on last time, so the next popup can open it.
+ * Kept under its own key so it never clashes with the Scan & Collect window's settings.
+ */
+export const bankCameraKey = (institutionId?: string) => `skooler.bankScan.camera.v1.${institutionId || 'default'}`;
+
+export function loadBankCameraPref(storage: StorageLike | undefined, key: string): boolean {
+  try {
+    return storage?.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveBankCameraPref(storage: StorageLike | undefined, key: string, on: boolean): void {
+  try {
+    storage?.setItem(key, on ? '1' : '0');
+  } catch {
+    /* storage unavailable: the popup still works, it just forgets next time */
   }
 }
 

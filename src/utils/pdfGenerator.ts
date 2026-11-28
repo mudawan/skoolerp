@@ -311,33 +311,33 @@ function renderVoucherToPdfPage(
     setLine(VOUCHER_LINE.rule);
     doc.line(colX + 3, topY + 24, colX + colWidth - 3, topY + 24);
 
-    // Student particulars: four rows, heading followed by value
+    // Student particulars: four rows, heading followed by value (same size as the institute title)
     const boxY = topY + 26;
-    const rowPitch = 4.4;
+    const rowPitch = 4.8;
     const boxH = rowPitch * 4 + 2;
     setFill();
     setLine(VOUCHER_LINE.rule);
     doc.rect(colX + 3, boxY, colWidth - 6, boxH, 'FD');
 
-    const clip = (v: string, n: number) => (v.length > n ? v.substring(0, n - 2) + '..' : v);
     const studentValues: Record<string, string> = {
-      name: clip(student?.name || 'Unknown', 42),
-      father: clip(student?.fatherName || 'N/A', 42),
+      name: student?.name || 'Unknown',
+      father: student?.fatherName || 'N/A',
       regNo: student?.regNo || 'N/A',
-      class: clip(schoolClass?.name || 'N/A', 42),
+      class: schoolClass?.name || 'N/A',
     };
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(VOUCHER_FONT.body);
+    doc.setFontSize(VOUCHER_FONT.title);
     const valueX = colX + 5 + Math.max(...VOUCHER_STUDENT_ROWS.map((r) => doc.getTextWidth(r.heading))) + 2;
     VOUCHER_STUDENT_ROWS.forEach((row, i) => {
-      const y = boxY + 4.2 + i * rowPitch;
+      const y = boxY + 4.3 + i * rowPitch;
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(VOUCHER_FONT.body);
+      doc.setFontSize(VOUCHER_FONT.title);
       setMuted();
       doc.text(row.heading, colX + 5, y);
       doc.setFont('helvetica', 'bold');
       setInk();
-      doc.text(studentValues[row.key], valueX, y);
+      // Cut by measured width so a long value stays inside the box.
+      doc.text(truncatePdfText(doc, studentValues[row.key], colX + colWidth - 5 - valueX), valueX, y);
     });
 
     // Date row: no background
@@ -352,10 +352,9 @@ function renderVoucherToPdfPage(
 
     const tableY = dateY + 8;
 
-    // Particulars table header (light fill)
-    setFill();
+    // Particulars table header (no background)
     setLine(VOUCHER_LINE.rule);
-    doc.rect(colX + 3, tableY, colWidth - 6, 5.5, 'FD');
+    doc.rect(colX + 3, tableY, colWidth - 6, 5.5, 'D');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(VOUCHER_FONT.body);
     setInk();
@@ -428,9 +427,11 @@ function renderVoucherToPdfPage(
     itemsToRender.forEach((item) => {
       setInk();
       doc.setFont('helvetica', 'normal');
-      const labelStr = item.label.length > 36 ? item.label.substring(0, 34) + '..' : item.label;
-      doc.text(labelStr, colX + 5, itemY);
-      doc.text(formatLineItemAmount(item.amount), colX + colWidth - 5, itemY, { align: 'right' });
+      // Cut by measured width (not character count) so the label can never run into the amount.
+      const amountStr = formatLineItemAmount(item.amount);
+      const labelRoom = colWidth - 10 - doc.getTextWidth(amountStr) - 2;
+      doc.text(truncatePdfText(doc, item.label, labelRoom), colX + 5, itemY);
+      doc.text(amountStr, colX + colWidth - 5, itemY, { align: 'right' });
 
       doc.setDrawColor(VOUCHER_RGB.itemRule[0], VOUCHER_RGB.itemRule[1], VOUCHER_RGB.itemRule[2]);
       doc.setLineWidth(VOUCHER_LINE.rule);
@@ -450,10 +451,9 @@ function renderVoucherToPdfPage(
       throw new Error(`Voucher ${voucher.voucherNo} has no rounding multiple and no school setting was supplied.`);
     }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(VOUCHER_FONT.body);
-    setInk();
-    doc.text('NET DUE AMOUNT:', colX + 5, netDueY + 4.5);
     doc.setFontSize(VOUCHER_FONT.title);
+    setInk();
+    doc.text('NET DUE AMOUNT:', colX + 5, netDueY + 4.6);
     doc.text(formatCurrency(voucher.netDue), colX + colWidth - 5, netDueY + 4.6, { align: 'right' });
 
     // Payable after due date: no background
@@ -777,6 +777,8 @@ export interface StudentLedgerPdfEntry {
   collectionDate: string;
   txnNo: string;
   paymentMode: string;
+  /** Every payment on the voucher, oldest first. With two or more, each is printed on its own sub-row. */
+  payments?: { date: string; txnNo: string; paymentMode: string; referenceNo?: string; amount: number }[];
   total: number;
   deposit: number;
   balance: number;
@@ -1052,14 +1054,15 @@ export function generateStudentFeeLedgerDoc(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(100, 116, 139);
-    doc.text(e.collectionDate, curX + 2, y + 4.5);
+    const multi = (e.payments?.length || 0) >= 2;
+    doc.text(multi ? `${e.payments!.length} payments` : e.collectionDate, curX + 2, y + 4.5);
     curX += colDefs[3].width;
 
     // Col 5: Payment Mode
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(71, 85, 105);
-    const modeStr = e.deposit > 0 ? (paymentModeText(e.paymentMode) || 'Paid') : 'Pending';
+    const modeStr = multi ? 'Multiple' : e.deposit > 0 ? (paymentModeText(e.paymentMode) || 'Paid') : 'Pending';
     doc.text(modeStr, curX + 2, y + 4.5);
     curX += colDefs[4].width;
 
@@ -1084,6 +1087,39 @@ export function generateStudentFeeLedgerDoc(
     doc.text(formatCurrency(e.balance), curX + colDefs[7].width - 2, y + 4.5, { align: 'right' });
 
     y += 6.5;
+
+    // One sub-row per payment when a voucher was paid in more than one go.
+    if (multi) {
+      const subX3 = margin + colDefs[0].width + colDefs[1].width; // voucher column: receipt number
+      const subX4 = subX3 + colDefs[2].width; // date
+      const subX5 = subX4 + colDefs[3].width; // mode
+      const depositRight = margin + contentWidth - colDefs[7].width - 2;
+      e.payments!.forEach((pay) => {
+        if (y > pageHeight - 35) {
+          doc.addPage('a4', 'portrait');
+          y = margin;
+          drawTableHeader(y);
+          y += 7;
+        }
+        doc.setFillColor(241, 245, 249);
+        doc.rect(margin, y, contentWidth, 5.5, 'F');
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, y + 5.5, margin + contentWidth, y + 5.5);
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(6.6);
+        doc.setTextColor(71, 85, 105);
+        doc.text(truncatePdfText(doc, pay.txnNo || '—', colDefs[2].width - 3), subX3 + 4, y + 3.9);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        doc.text(pay.date, subX4 + 2, y + 3.9);
+        const payMode = `${paymentModeText(pay.paymentMode) || 'Paid'}${pay.referenceNo ? ` · ${pay.referenceNo}` : ''}`;
+        doc.text(truncatePdfText(doc, payMode, colDefs[4].width - 3), subX5 + 2, y + 3.9);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(4, 120, 87);
+        doc.text(formatCurrency(pay.amount), depositRight, y + 3.9, { align: 'right' });
+        y += 5.5;
+      });
+    }
   });
 
   // Table Totals Footer
@@ -1235,6 +1271,8 @@ export interface OutstandingArrearsPdfRow {
   fatherName?: string;
   fatherPhone?: string;
   unpaidMonthsCount: number;
+  /** Months with balance whose due date has not passed yet (shown as "+N not due"). */
+  notYetDueCount: number;
   oldestUnpaidMonth: string;
   totalOutstanding: number;
   fineSincePayment?: number;
@@ -1246,7 +1284,8 @@ export interface OutstandingArrearsPdfRow {
 export function buildOutstandingArrearsDoc(
   rows: OutstandingArrearsPdfRow[],
   context: PdfExportContext,
-  monthLabel: string
+  monthLabel: string,
+  asOfLabel?: string
 ): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -1293,27 +1332,17 @@ export function buildOutstandingArrearsDoc(
     .join('   •   ');
   doc.text(subDetails, textStartX, y + 8.8);
 
-  // Right Header: Status Badge & Generation Timestamp
-  const badgeWidth = 52;
-  const badgeHeight = 6.5;
-  const badgeX = pageWidth - margin - badgeWidth;
-  doc.setFillColor(255, 241, 242); // rose-50
-  doc.setDrawColor(254, 205, 211); // rose-200
-  doc.setLineWidth(0.3);
-  doc.roundedRect(badgeX, y, badgeWidth, badgeHeight, 1.5, 1.5, 'FD');
-
+  // Right Header: report title (same row as the school name) with the report date under it
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.5);
-  doc.setTextColor(190, 18, 60); // rose-700
-  doc.text('FEE ARREARS & DEFAULTERS AUDIT', badgeX + badgeWidth / 2, y + 4.3, { align: 'center' });
-
-  const now = new Date();
-  const dateStr = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-  const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
-  doc.setTextColor(100, 116, 139);
-  doc.text(`Generated: ${dateStr} at ${timeStr}`, pageWidth - margin, y + 11.5, { align: 'right' });
+  doc.setFontSize(9.5);
+  doc.setTextColor(30, 41, 59);
+  doc.text('UNPAID FEE REPORT', pageWidth - margin, y + 4.2, { align: 'right' });
+  if (asOfLabel) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Report date: ${asOfLabel}`, pageWidth - margin, y + 8.8, { align: 'right' });
+  }
 
   y += 16;
 
@@ -1327,26 +1356,7 @@ export function buildOutstandingArrearsDoc(
   const totalOut = rows.reduce((s, r) => s + r.totalOutstanding, 0);
   const chronicDefaulters = rows.filter((r) => r.unpaidMonthsCount >= 3).length;
 
-  // 3. Document Title Banner
-  const bannerHeight = 8.5;
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(226, 232, 240);
-  doc.rect(margin, y, contentWidth, bannerHeight, 'FD');
 
-  // Left red accent stripe
-  doc.setFillColor(225, 29, 72); // rose-600
-  doc.rect(margin, y, 2.5, bannerHeight, 'F');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(30, 41, 59);
-  doc.text('STUDENT UNPAID FEE ARREARS AUDIT', margin + 6, y + 5.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
-  doc.setTextColor(71, 85, 105);
-  doc.text(`BILLING CYCLE: ${monthLabel.toUpperCase()}`, pageWidth - margin - 4, y + 5.5, { align: 'right' });
-  y += bannerHeight + 3;
 
   // 4. Executive KPI Ribbon (4 Metric Cards)
   const kpiBoxHeight = 10;
@@ -1411,14 +1421,14 @@ export function buildOutstandingArrearsDoc(
 
   // 5. Table Configuration
   const colDefs = [
-    { title: 'STUDENT INFO', width: 54, align: 'left' as const },
+    { title: 'STUDENT INFO', width: 52, align: 'left' as const },
     { title: 'CLASS', width: 18, align: 'left' as const },
-    { title: 'STATUS', width: 24, align: 'left' as const },
+    { title: 'STATUS', width: 22, align: 'left' as const },
     { title: 'FATHER NAME & CONTACT', width: 36, align: 'left' as const },
-    { title: 'MONTHS UNPAID', width: 28, align: 'left' as const },
-    { title: 'ARREARS (NET)', width: 26, align: 'right' as const },
+    { title: 'MONTHS UNPAID', width: 32, align: 'left' as const },
+    { title: 'ARREARS', width: 26, align: 'right' as const },
   ];
-  // 54 + 18 + 24 + 36 + 28 + 26 = 186 mm
+  // 52 + 18 + 22 + 36 + 32 + 26 = 186 mm
 
   const tableHeaderHeight = 7.2;
 
@@ -1445,15 +1455,17 @@ export function buildOutstandingArrearsDoc(
     doc.setTextColor(30, 41, 59);
     const subTitle = truncatePdfText(
       doc,
-      `${context.institute.name || 'INSTITUTE NAME'}   •   OUTSTANDING FEE ARREARS AUDIT (${monthLabel.toUpperCase()}) (Continued)`,
+      `${context.institute.name || 'INSTITUTE NAME'}   •   UNPAID FEE REPORT (${monthLabel.toUpperCase()}) (Continued)`,
       contentWidth - 60
     );
     doc.text(subTitle, margin, margin + 4);
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.8);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`Generated: ${dateStr}`, pageWidth - margin, margin + 4, { align: 'right' });
+    if (asOfLabel) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(`Report date: ${asOfLabel}`, pageWidth - margin, margin + 4, { align: 'right' });
+    }
 
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.3);
@@ -1545,12 +1557,12 @@ export function buildOutstandingArrearsDoc(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.0);
       doc.setTextColor(100, 116, 139);
-      if (r.oldestUnpaidMonth) {
-        doc.text(truncatePdfText(doc, `Due since ${formatMonthName(r.oldestUnpaidMonth)}`, colDefs[4].width - 4), curX + 2.5, y + 7.8);
-      }
+      const notYet = r.notYetDueCount > 0 ? ` · +${r.notYetDueCount} not due` : '';
+      const monthSub = r.oldestUnpaidMonth ? `Since ${formatMonthName(r.oldestUnpaidMonth)}${notYet}` : 'Not yet due';
+      doc.text(truncatePdfText(doc, monthSub, colDefs[4].width - 4), curX + 2.5, y + 7.8);
       curX += colDefs[4].width;
 
-      // Col 5: Arrears (Net), with the fine since last payment underneath
+      // Col 5: Arrears, with the fine since last payment underneath
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
       doc.setTextColor(225, 29, 72); // rose-600
@@ -1642,33 +1654,14 @@ export function buildOutstandingArrearsDoc(
   doc.setTextColor(148, 163, 184);
   doc.text('Recovery Directive & Approval', sig3X + sigW / 2, y + 13, { align: 'center' });
 
-  // 9. Running Footer & Dynamic Page Numbering on ALL pages
+  // 9. Page x of y at the top right of every page (no footer)
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
-    doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.3);
-    doc.line(margin, pageHeight - 8, margin + contentWidth, pageHeight - 8);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.2);
-    doc.setTextColor(148, 163, 184);
-    doc.text(
-      `${context.institute.name || 'School Fee System'}  •  Unpaid Fee Arrears Audit`,
-      margin,
-      pageHeight - 4.5
-    );
-
-    doc.text(
-      'Confidential recovery audit document. For internal institutional use only.',
-      pageWidth / 2,
-      pageHeight - 4.5,
-      { align: 'center' }
-    );
-
     doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Page ${i} of ${pageCount}`, pageWidth - margin, pageHeight - 4.5, { align: 'right' });
+    doc.text(`Page ${i} of ${pageCount}`, pageWidth - margin, 8, { align: 'right' });
   }
 
   return doc;
@@ -1680,7 +1673,8 @@ export function buildOutstandingArrearsDoc(
 export async function printOutstandingArrearsPdf(
   rows: OutstandingArrearsPdfRow[],
   context: PdfExportContext,
-  monthLabel: string
+  monthLabel: string,
+  asOfLabel?: string
 ) {
   if (context.institute.logoUrl && !context.institute.logoUrl.startsWith('data:image/')) {
     const loadedLogo = await preloadImageForPdf(context.institute.logoUrl);
@@ -1689,7 +1683,7 @@ export async function printOutstandingArrearsPdf(
     }
   }
 
-  const doc = buildOutstandingArrearsDoc(rows, context, monthLabel);
+  const doc = buildOutstandingArrearsDoc(rows, context, monthLabel, asOfLabel);
   doc.autoPrint();
   const blob = doc.output('blob');
   const blobUrl = URL.createObjectURL(blob);
@@ -1735,7 +1729,8 @@ export async function exportOutstandingArrearsPdf(
   rows: OutstandingArrearsPdfRow[],
   context: PdfExportContext,
   monthLabel: string,
-  filename?: string
+  filename?: string,
+  asOfLabel?: string
 ) {
   if (context.institute.logoUrl && !context.institute.logoUrl.startsWith('data:image/')) {
     const loadedLogo = await preloadImageForPdf(context.institute.logoUrl);
@@ -1744,7 +1739,7 @@ export async function exportOutstandingArrearsPdf(
     }
   }
 
-  const doc = buildOutstandingArrearsDoc(rows, context, monthLabel);
+  const doc = buildOutstandingArrearsDoc(rows, context, monthLabel, asOfLabel);
   const safeFilename = filename || `Student_Fee_Arrears_${monthLabel.replace(/\s+/g, '_')}.pdf`;
   doc.save(safeFilename);
 }
@@ -1755,8 +1750,11 @@ export interface FeeCollectionReportPdfRow {
   studentName: string;
   className: string;
   feeMonth: string;
+  /** Payment mode text. Present on collection reports (adds a MODE column); absent on unpaid-voucher lists. */
+  paymentMode?: string;
   total: number;
   paid: number;
+  /** On collection reports (paymentMode present) this is the voucher's balance after this payment. */
   balance: number;
 }
 
@@ -1982,18 +1980,36 @@ export function buildFeeCollectionReportDoc(
   y += kpiBoxHeight + 4;
 
   // 5. Table Configuration
-  const colDefs = [
-    { title: 'SR#', width: 12, align: 'center' as const },
-    { title: 'DATE', width: 25, align: 'left' as const },
-    { title: 'REG NO', width: 28, align: 'left' as const },
-    { title: 'STUDENT NAME', width: 61, align: 'left' as const },
-    { title: 'CLASS', width: 26, align: 'left' as const },
-    { title: 'FEE MONTH', width: 32, align: 'left' as const },
-    { title: 'TOTAL', width: 31, align: 'right' as const },
-    { title: 'PAID', width: 31, align: 'right' as const },
-    { title: 'BALANCE', width: 31, align: 'right' as const },
-  ];
-  // 12 + 25 + 28 + 61 + 26 + 32 + 31 + 31 + 31 = 277 mm!
+  const hasMode = rows.some((r) => r.paymentMode !== undefined);
+  // Widths always add up to the 277 mm of usable width.
+  const colDefs = hasMode
+    ? [
+        { title: 'SR#', width: 12, align: 'center' as const },
+        { title: 'DATE', width: 25, align: 'left' as const },
+        { title: 'REG NO', width: 26, align: 'left' as const },
+        { title: 'STUDENT NAME', width: 62, align: 'left' as const },
+        { title: 'CLASS', width: 28, align: 'left' as const },
+        { title: 'FEE MONTH', width: 32, align: 'left' as const },
+        { title: 'MODE', width: 30, align: 'left' as const },
+        { title: 'PAID', width: 30, align: 'right' as const },
+        { title: 'BALANCE AFTER', width: 32, align: 'right' as const },
+      ]
+    : [
+        { title: 'SR#', width: 12, align: 'center' as const },
+        { title: 'DATE', width: 25, align: 'left' as const },
+        { title: 'REG NO', width: 28, align: 'left' as const },
+        { title: 'STUDENT NAME', width: 61, align: 'left' as const },
+        { title: 'CLASS', width: 26, align: 'left' as const },
+        { title: 'FEE MONTH', width: 32, align: 'left' as const },
+        { title: 'TOTAL', width: 31, align: 'right' as const },
+        { title: 'PAID', width: 31, align: 'right' as const },
+        { title: 'BALANCE', width: 31, align: 'right' as const },
+      ];
+  const iMode = hasMode ? 6 : -1;
+  // Collection reports (hasMode) have no TOTAL column: iTotal is -1 there.
+  const iTotal = hasMode ? -1 : 6;
+  const iPaid = hasMode ? 7 : 7;
+  const iBal = hasMode ? 8 : 8;
 
   const tableHeaderHeight = 7.5;
 
@@ -2116,29 +2132,40 @@ export function buildFeeCollectionReportDoc(
       doc.text(truncatePdfText(doc, r.feeMonth, colDefs[5].width - 4), curX + 2.5, y + 4.6);
       curX += colDefs[5].width;
 
-      // Col 6: TOTAL
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.2);
-      doc.setTextColor(15, 23, 42);
-      doc.text(formatCurrency(r.total), curX + colDefs[6].width - 2.5, y + 4.6, { align: 'right' });
-      curX += colDefs[6].width;
+      // MODE (collection reports only)
+      if (hasMode) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        doc.setTextColor(71, 85, 105);
+        doc.text(truncatePdfText(doc, r.paymentMode || '—', colDefs[iMode].width - 4), curX + 2.5, y + 4.6);
+        curX += colDefs[iMode].width;
+      }
 
-      // Col 7: PAID
+      // TOTAL (unpaid-voucher lists only)
+      if (!hasMode) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.2);
+        doc.setTextColor(15, 23, 42);
+        doc.text(formatCurrency(r.total), curX + colDefs[iTotal].width - 2.5, y + 4.6, { align: 'right' });
+        curX += colDefs[iTotal].width;
+      }
+
+      // PAID
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.2);
       doc.setTextColor(4, 120, 87); // emerald-700
-      doc.text(r.paid > 0 ? formatCurrency(r.paid) : '—', curX + colDefs[7].width - 2.5, y + 4.6, { align: 'right' });
-      curX += colDefs[7].width;
+      doc.text(r.paid > 0 ? formatCurrency(r.paid) : '—', curX + colDefs[iPaid].width - 2.5, y + 4.6, { align: 'right' });
+      curX += colDefs[iPaid].width;
 
-      // Col 8: BALANCE
+      // BALANCE
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.2);
       if (r.balance > 0) {
         doc.setTextColor(225, 29, 72); // rose-600
-        doc.text(formatCurrency(r.balance), curX + colDefs[8].width - 2.5, y + 4.6, { align: 'right' });
+        doc.text(formatCurrency(r.balance), curX + colDefs[iBal].width - 2.5, y + 4.6, { align: 'right' });
       } else {
         doc.setTextColor(148, 163, 184); // slate-400
-        doc.text('—', curX + colDefs[8].width - 2.5, y + 4.6, { align: 'right' });
+        doc.text('—', curX + colDefs[iBal].width - 2.5, y + 4.6, { align: 'right' });
       }
 
       y += rowH;
@@ -2162,30 +2189,37 @@ export function buildFeeCollectionReportDoc(
   doc.line(margin, y, margin + contentWidth, y);
   doc.line(margin, y + totalsH, margin + contentWidth, y + totalsH);
 
-  // Exact X positions for totals from colDefs:
-  const nonNumWidth = 12 + 25 + 28 + 61 + 26 + 32;
-  const col6Right = margin + nonNumWidth + 31 - 2.5; // TOTAL col right edge
-  const col7Right = col6Right + 31; // PAID col right edge
-  const col8Right = col7Right + 31; // BALANCE col right edge
+  // Exact X positions for totals from colDefs. Collection reports total only the PAID column.
+  const paidIdx = iPaid;
+  const nonNumWidth = colDefs.slice(0, hasMode ? paidIdx : iTotal).reduce((sum, c) => sum + c.width, 0);
+  const col6Right = hasMode ? 0 : margin + nonNumWidth + colDefs[iTotal].width - 2.5; // TOTAL col right edge
+  const col7Right = hasMode
+    ? margin + nonNumWidth + colDefs[paidIdx].width - 2.5
+    : col6Right + colDefs[iPaid].width; // PAID col right edge
+  const col8Right = col7Right + colDefs[iBal].width; // BALANCE col right edge
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.2);
   doc.setTextColor(15, 23, 42);
   doc.text(`GRAND TOTALS (${rows.length} Records):`, margin + nonNumWidth - 4, y + 5.0, { align: 'right' });
 
-  // Total Billed
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(formatCurrency(totals.total), col6Right, y + 5.0, { align: 'right' });
+  if (!hasMode) {
+    // Total Billed
+    doc.setTextColor(15, 23, 42);
+    doc.text(formatCurrency(totals.total), col6Right, y + 5.0, { align: 'right' });
+  }
 
   // Total Paid
   doc.setTextColor(4, 120, 87); // emerald-700
   doc.text(formatCurrency(totals.paid), col7Right, y + 5.0, { align: 'right' });
 
-  // Total Balance
-  doc.setTextColor(totals.balance > 0 ? 225 : 100, totals.balance > 0 ? 29 : 116, totals.balance > 0 ? 72 : 139);
-  doc.text(formatCurrency(totals.balance), col8Right, y + 5.0, { align: 'right' });
+  if (!hasMode) {
+    // Total Balance (no balance total on collection reports: balances after each payment are not additive)
+    doc.setTextColor(totals.balance > 0 ? 225 : 100, totals.balance > 0 ? 29 : 116, totals.balance > 0 ? 72 : 139);
+    doc.text(formatCurrency(totals.balance), col8Right, y + 5.0, { align: 'right' });
+  }
 
   y += totalsH + 12;
 
@@ -2385,7 +2419,7 @@ function renderPaymentReceiptSlip(
 
   // Institute Name
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isDualMode ? 10.5 : 13);
+  doc.setFontSize(VOUCHER_FONT.title); // same as the voucher's institute name
   doc.setTextColor(15, 23, 42); // slate-900
   const instName = (context.institute.name || 'INSTITUTE NAME').toUpperCase();
   doc.text(instName, headerTextX, curY + (isDualMode ? 4 : 4.5));
@@ -2424,76 +2458,45 @@ function renderPaymentReceiptSlip(
 
   curY += isDualMode ? 13 : 16;
 
-  // 2. Student & Transaction Metadata Ribbon
-  const metaHeight = isDualMode ? 16 : 20;
+  // 2. Student & Transaction Metadata Ribbon (field text is the same size as the voucher's institute name)
+  const metaPitch = 4.6;
+  const metaHeight = metaPitch * 4 + 2;
   doc.setFillColor(248, 250, 252); // slate-50
   doc.setDrawColor(226, 232, 240); // slate-200
   doc.roundedRect(startX + 3, curY, width - 6, metaHeight, 1.5, 1.5, 'FD');
 
   const col1X = startX + 6;
   const col2X = startX + (width / 2) + 2;
+  const colRight = (x: number) => x + (width / 2) - 8;
 
-  // Left Column - Student Info
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(isDualMode ? 6 : 7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text('Student Name:', col1X, curY + (isDualMode ? 3.5 : 4));
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(student?.name || 'N/A', col1X + 22, curY + (isDualMode ? 3.5 : 4));
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text('Reg # / Roll #:', col1X, curY + (isDualMode ? 7 : 8));
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(themeR, themeG, themeB);
-  doc.text(`${student?.regNo || 'N/A'}${student?.studentNo ? ` (${student.studentNo})` : ''}`, col1X + 22, curY + (isDualMode ? 7 : 8));
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text('Class / Section:', col1X, curY + (isDualMode ? 10.5 : 12));
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(schoolClass?.name || 'General', col1X + 22, curY + (isDualMode ? 10.5 : 12));
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text("Father's Name:", col1X, curY + (isDualMode ? 14 : 16));
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(30, 41, 59);
-  doc.text(student?.fatherName || 'N/A', col1X + 22, curY + (isDualMode ? 14 : 16));
-
-  // Right Column - Payment & Voucher Reference
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text('Receipt / Txn #:', col2X, curY + (isDualMode ? 3.5 : 4));
-  doc.setFont('courier', 'bold');
-  doc.setFontSize(isDualMode ? 6.5 : 8);
-  doc.setTextColor(15, 118, 110);
-  doc.text(txn?.txnNo || 'TXN-000000', col2X + 24, curY + (isDualMode ? 3.5 : 4));
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(isDualMode ? 6 : 7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text('Payment Date:', col2X, curY + (isDualMode ? 7 : 8));
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(txn?.date || new Date().toISOString().split('T')[0], col2X + 24, curY + (isDualMode ? 7 : 8));
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text('Payment Mode:', col2X, curY + (isDualMode ? 10.5 : 12));
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
   const modeStr = `${paymentModeText(txn?.paymentMode)}${txn?.referenceNo ? ` [Ref: ${txn.referenceNo}]` : ''}`;
-  doc.text(truncatePdfText(doc, modeStr, (width / 2) - 30), col2X + 24, curY + (isDualMode ? 10.5 : 12));
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text('Voucher #:', col2X, curY + (isDualMode ? 14 : 16));
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(30, 41, 59);
-  doc.text(`${voucher?.voucherNo || 'N/A'} (${formatMonthName(voucher?.month || '')})`, col2X + 24, curY + (isDualMode ? 14 : 16));
+  const leftRows: [string, string][] = [
+    ['Student Name:', student?.name || 'N/A'],
+    ['Registration No:', student?.regNo || 'N/A'],
+    ['Class:', schoolClass?.name || 'General'],
+    ['Father Name:', student?.fatherName || 'N/A'],
+  ];
+  const rightRows: [string, string][] = [
+    ['Payment Date:', txn?.date || new Date().toISOString().split('T')[0]],
+    ['Payment Mode:', modeStr],
+    ['Voucher #:', `${voucher?.voucherNo || 'N/A'} (${formatMonthName(voucher?.month || '')})`],
+  ];
+  const drawMetaColumn = (rows: [string, string][], x: number, rightLimit: number) => {
+    doc.setFontSize(VOUCHER_FONT.title);
+    doc.setFont('helvetica', 'normal');
+    const labelW = Math.max(...rows.map(([l]) => doc.getTextWidth(l))) + 2;
+    rows.forEach(([label, value], r) => {
+      const y = curY + 4.3 + r * metaPitch;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(100, 116, 139);
+      doc.text(label, x, y);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(truncatePdfText(doc, value, rightLimit - x - labelW), x + labelW, y);
+    });
+  };
+  drawMetaColumn(leftRows, col1X, col2X - 4);
+  drawMetaColumn(rightRows, col2X, colRight(col2X) + 4);
 
   curY += metaHeight + (isDualMode ? 2.5 : 4);
 
@@ -2561,120 +2564,78 @@ function renderPaymentReceiptSlip(
   const tableW = width - 6;
   const colWDesc = tableW - 32;
 
-  // Table Header
-  doc.setFillColor(241, 245, 249); // slate-100
+  // Table Header (no background). Header, line items and net due use the voucher's type sizes.
+  const hdrH = 5.5;
   doc.setDrawColor(203, 213, 225);
-  doc.rect(tableX, curY, tableW, isDualMode ? 4 : 5, 'FD');
+  doc.rect(tableX, curY, tableW, hdrH, 'D');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isDualMode ? 5.5 : 7);
-  doc.setTextColor(71, 85, 105); // slate-600
-  doc.text('FEE HEAD / PARTICULAR DESCRIPTION', tableX + 3, curY + (isDualMode ? 2.8 : 3.5));
-  doc.text(`AMOUNT (${getCurrencyCode()})`, tableX + tableW - 3, curY + (isDualMode ? 2.8 : 3.5), { align: 'right' });
+  doc.setFontSize(VOUCHER_FONT.body);
+  doc.setTextColor(0, 0, 0);
+  doc.text('Particulars', tableX + 3, curY + 3.9);
+  doc.text(`Amount (${getCurrencyCode()})`, tableX + tableW - 3, curY + 3.9, { align: 'right' });
 
-  curY += isDualMode ? 4 : 5;
+  curY += hdrH;
 
-  const rowHeight = isDualMode ? 3.3 : 4.4;
-  allParticularsToRender.forEach((p, idx) => {
-    const isEven = idx % 2 === 1;
-    if (isEven) {
-      doc.setFillColor(250, 250, 250);
-      doc.rect(tableX, curY, tableW, rowHeight, 'F');
-    }
-    doc.setDrawColor(241, 245, 249);
+  const rowHeight = 4.8;
+  allParticularsToRender.forEach((p) => {
+    doc.setDrawColor(230, 230, 230);
     doc.line(tableX, curY + rowHeight, tableX + tableW, curY + rowHeight);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(isDualMode ? 5.5 : 6.8);
-    doc.setTextColor(51, 65, 85);
-    doc.text(truncatePdfText(doc, p.label, colWDesc - 6), tableX + 3, curY + (rowHeight - 1));
-
-    doc.setFont('courier', 'bold');
-    doc.setTextColor(p.amount < 0 ? 15 : 30, p.amount < 0 ? 118 : 41, p.amount < 0 ? 110 : 59);
-    doc.text(formatCurrency(p.amount), tableX + tableW - 3, curY + (rowHeight - 1), { align: 'right' });
+    doc.setFontSize(VOUCHER_FONT.body);
+    doc.setTextColor(0, 0, 0);
+    const amountStr = formatLineItemAmount(p.amount);
+    doc.text(truncatePdfText(doc, p.label, colWDesc - 6 - doc.getTextWidth(amountStr)), tableX + 3, curY + rowHeight - 1.4);
+    doc.text(amountStr, tableX + tableW - 3, curY + rowHeight - 1.4, { align: 'right' });
 
     curY += rowHeight;
   });
 
-  // Table Totals / Summary Row
+  // Net due line (shaded)
+  const netH = 6.5;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.rect(tableX, curY, tableW, isDualMode ? 4.5 : 5.5, 'FD');
+  doc.rect(tableX, curY, tableW, netH, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isDualMode ? 6 : 7.5);
-  doc.setTextColor(30, 41, 59);
-  doc.text('Total Voucher Net Due:', tableX + 3, curY + (isDualMode ? 3.2 : 4));
+  doc.setFontSize(VOUCHER_FONT.title);
+  doc.setTextColor(0, 0, 0);
+  doc.text('NET DUE AMOUNT:', tableX + 3, curY + 4.6);
+  doc.text(formatCurrency(voucher?.netDue || 0), tableX + tableW - 3, curY + 4.6, { align: 'right' });
 
-  doc.setFont('courier', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(formatCurrency(voucher?.netDue || 0), tableX + tableW - 3, curY + (isDualMode ? 3.2 : 4), { align: 'right' });
+  curY += netH + (isDualMode ? 2 : 3);
 
-  curY += isDualMode ? 6.5 : 8;
+  // 4. Amount received box: amount on the right, remaining balance on the left
+  const totalPaid = voucher?.amountPaid || txn?.amount || 0;
+  const netDue = voucher?.netDue || 0;
+  const remaining = Math.max(0, netDue - totalPaid);
 
-  // 4. Prominent Amount Paid Highlight Card
-  const payBoxH = isDualMode ? 12 : 15;
+  const payBoxH = isDualMode ? 10 : 13;
   doc.setFillColor(236, 253, 245); // emerald-50
   doc.setDrawColor(167, 243, 208); // emerald-200
   doc.roundedRect(startX + 3, curY, width - 6, payBoxH, 1.5, 1.5, 'FD');
 
-  // Left: Amount Paid in Figures & Words
+  const payRight = startX + width - 6;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(isDualMode ? 5.5 : 6.5);
   doc.setTextColor(4, 120, 87); // emerald-700
-  doc.text('AMOUNT RECEIVED / PAID TODAY:', startX + 6, curY + (isDualMode ? 3.2 : 3.8));
+  doc.text('AMOUNT RECEIVED', payRight, curY + (isDualMode ? 3.6 : 4.4), { align: 'right' });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(isDualMode ? 9 : 11);
   doc.setTextColor(6, 95, 70); // emerald-800
-  doc.text(formatCurrency(txn?.amount || 0), startX + 6, curY + (isDualMode ? 7.2 : 8.5));
+  doc.text(formatCurrency(txn?.amount || 0), payRight, curY + (isDualMode ? 8 : 10.2), { align: 'right' });
 
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(isDualMode ? 5 : 6);
-  doc.setTextColor(51, 65, 85);
-  const wordsStr = `In Words: ${numberToWords(txn?.amount || 0)}`;
-  doc.text(truncatePdfText(doc, wordsStr, width - 68), startX + 6, curY + (isDualMode ? 10.2 : 12.5));
-
-  // Right: Status Badge & Remaining Balance
-  const totalPaid = voucher?.amountPaid || txn?.amount || 0;
-  const netDue = voucher?.netDue || 0;
-  const remaining = Math.max(0, netDue - totalPaid);
-  const isFullyPaid = totalPaid >= netDue && netDue > 0;
-
-  const statusBoxW = isDualMode ? 46 : 54;
-  const statusBoxX = startX + width - statusBoxW - 6;
-
-  doc.setFillColor(isFullyPaid ? 209 : 254, isFullyPaid ? 250 : 243, isFullyPaid ? 229 : 199);
-  doc.setDrawColor(isFullyPaid ? 110 : 251, isFullyPaid ? 231 : 191, isFullyPaid ? 183 : 36);
-  doc.roundedRect(statusBoxX, curY + 1.5, statusBoxW, isDualMode ? 4.2 : 5.2, 1, 1, 'FD');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isDualMode ? 5.5 : 6.5);
-  doc.setTextColor(isFullyPaid ? 4 : 180, isFullyPaid ? 120 : 83, isFullyPaid ? 87 : 9);
-  doc.text(isFullyPaid ? '✓ FULLY PAID' : '⚠ PARTIAL PAYMENT', statusBoxX + statusBoxW / 2, curY + (isDualMode ? 4.5 : 5.2), { align: 'center' });
-
+  // Remaining balance on the left, laid out like the amount received: label on line 1, figure on line 2
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(isDualMode ? 5.5 : 6.5);
   doc.setTextColor(100, 116, 139);
-  doc.text(`Remaining Balance: ${formatCurrency(remaining)}`, statusBoxX + statusBoxW / 2, curY + (isDualMode ? 9.5 : 11.8), { align: 'center' });
+  doc.text('REMAINING BALANCE', startX + 6, curY + (isDualMode ? 3.6 : 4.4));
+  doc.setFontSize(isDualMode ? 9 : 11);
+  doc.text(formatCurrency(remaining), startX + 6, curY + (isDualMode ? 8 : 10.2));
 
   curY += payBoxH + (isDualMode ? 2 : 3);
-
-  // 5. Notes / Bank details if present
-  if (txn?.notes || activeBank) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(isDualMode ? 5 : 6);
-    doc.setTextColor(100, 116, 139);
-    let noteText = '';
-    if (txn?.notes) noteText += `Notes: ${txn.notes}  `;
-    if (activeBank && isBankedMode(txn?.paymentMode)) {
-      noteText += `Bank: ${activeBank.bankName} (A/C: ${activeBank.accountNumber})`;
-    }
-    if (noteText) {
-      doc.text(truncatePdfText(doc, noteText, width - 12), startX + 4, curY + 2.5);
-      curY += isDualMode ? 3.5 : 4.5;
-    }
-  }
 
   // 6. Signatures & Stamp Lines
   const sigY = startY + height - (isDualMode ? 9.5 : 13);
@@ -2693,12 +2654,6 @@ function renderPaymentReceiptSlip(
   const rightSigX = startX + width - sigW - 6;
   doc.line(rightSigX, sigY, rightSigX + sigW, sigY);
   doc.text('Authorized Signatory / Stamp', rightSigX + sigW / 2, sigY + 3, { align: 'center' });
-
-  // Bottom Watermark / Notice
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(isDualMode ? 4.5 : 5.2);
-  doc.setTextColor(148, 163, 184);
-  doc.text('Official computer-generated payment receipt • Subject to realization of funds', startX + width / 2, startY + height - 1.8, { align: 'center' });
 }
 
 /**
@@ -2783,7 +2738,6 @@ function renderThermalReceiptSlip(
     curY += 3.2;
   };
 
-  drawThermalMetaRow('Txn #:', txn?.txnNo || 'N/A', true);
   drawThermalMetaRow('Date:', txn?.date || new Date().toISOString().split('T')[0]);
   drawThermalMetaRow('Student:', student?.name || 'N/A', true);
   drawThermalMetaRow('Reg / Roll #:', `${student?.regNo || 'N/A'}${student?.studentNo ? ` (${student.studentNo})` : ''}`);
@@ -3062,3 +3016,441 @@ export async function printPaymentReceiptPdf(
 
 
 
+
+export interface WriteOffRegisterPdfRow {
+  writeOffNo: string;
+  date: string;
+  regNo: string;
+  studentName: string;
+  amount: number;
+  reason: string;
+  by: string;
+  status: string; // 'In force' | 'Reversed'
+  reversal: string; // reversal date / by / reason, or ''
+}
+
+/** Simple landscape register of write-offs (one row per write-off, wrapped text, page breaks). */
+export function buildWriteOffRegisterDoc(
+  rows: WriteOffRegisterPdfRow[],
+  context: PdfExportContext,
+  subtitle: string
+): jsPDF {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 28;
+  const cols = [
+    { h: 'Write-off #', w: 70, k: 'writeOffNo' },
+    { h: 'Date', w: 60, k: 'date' },
+    { h: 'Reg #', w: 70, k: 'regNo' },
+    { h: 'Student', w: 110, k: 'studentName' },
+    { h: 'Amount', w: 62, k: 'amount', right: true },
+    { h: 'Reason', w: 200, k: 'reason' },
+    { h: 'Written off by', w: 80, k: 'by' },
+    { h: 'Status', w: 50, k: 'status' },
+    { h: 'Reversal', w: 100, k: 'reversal' },
+  ] as const;
+  const scale = (W - 2 * M) / cols.reduce((a, c) => a + c.w, 0);
+  const widths = cols.map((c) => c.w * scale);
+  let y = M;
+  const header = () => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.text(context.institute.name || '', M, y + 10);
+    doc.setFontSize(10);
+    doc.text('Fee Write-off Register', M, y + 26);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(subtitle, M, y + 38);
+    y += 50;
+    doc.setFillColor(230, 233, 238);
+    doc.rect(M, y, W - 2 * M, 16, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    let x = M;
+    cols.forEach((c, i) => {
+      const tx = (c as any).right ? x + widths[i] - 4 : x + 4;
+      doc.text(c.h, tx, y + 11, { align: (c as any).right ? 'right' : 'left' });
+      x += widths[i];
+    });
+    y += 16;
+    doc.setFont('helvetica', 'normal');
+  };
+  header();
+  let total = 0;
+  rows.forEach((r) => {
+    const cells = cols.map((c, i) => {
+      const raw = c.k === 'amount' ? formatCurrency(r.amount) : String((r as any)[c.k] ?? '');
+      return doc.splitTextToSize(raw, widths[i] - 8) as string[];
+    });
+    const lines = Math.max(...cells.map((c) => c.length));
+    const rh = lines * 10 + 6;
+    if (y + rh > H - M - 20) {
+      doc.addPage();
+      y = M;
+      header();
+    }
+    if (r.status === 'In force') total += r.amount;
+    doc.setFontSize(8);
+    if (r.status === 'Reversed') doc.setTextColor(140, 140, 140);
+    let x = M;
+    cells.forEach((lns, i) => {
+      const right = (cols[i] as any).right;
+      doc.text(lns, right ? x + widths[i] - 4 : x + 4, y + 10, { align: right ? 'right' : 'left' });
+      x += widths[i];
+    });
+    doc.setTextColor(0, 0, 0);
+    doc.setDrawColor(215, 218, 224);
+    doc.line(M, y + rh, W - M, y + rh);
+    y += rh;
+  });
+  if (y + 24 > H - M) {
+    doc.addPage();
+    y = M;
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text(`Total written off (excluding reversed): ${formatCurrency(total)}`, M, y + 16);
+  return doc;
+}
+
+export async function exportWriteOffRegisterPdf(
+  rows: WriteOffRegisterPdfRow[],
+  context: PdfExportContext,
+  subtitle: string,
+  filename: string
+) {
+  const doc = buildWriteOffRegisterDoc(rows, context, subtitle);
+  doc.save(filename);
+}
+
+export async function printWriteOffRegisterPdf(rows: WriteOffRegisterPdfRow[], context: PdfExportContext, subtitle: string) {
+  const doc = buildWriteOffRegisterDoc(rows, context, subtitle);
+  doc.autoPrint();
+  window.open(URL.createObjectURL(doc.output('blob')), '_blank');
+}
+
+export interface AttendanceRegisterPdf {
+  title: string;
+  subtitle: string;
+  days: string[]; // YYYY-MM-DD columns
+  /** Closed days: date -> 'H' (holiday) or 'W' (weekly off). */
+  closed?: Record<string, string>;
+  rows: { regNo: string; name: string; cells: Record<string, string>; present: number; late: number; absent: number; leave: number; percent: string }[];
+}
+
+/** Monthly attendance register (student x day grid), landscape A4, page breaks with repeated header. */
+export function buildAttendanceRegisterDoc(data: AttendanceRegisterPdf, context: PdfExportContext): jsPDF {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 24;
+  const fixedW = { reg: 52, name: 108, tot: 20, pct: 34 };
+  const dayW = Math.min(16, (W - 2 * M - fixedW.reg - fixedW.name - fixedW.tot * 4 - fixedW.pct) / Math.max(1, data.days.length));
+  const letter = (st?: string) => (st === 'Present' ? 'P' : st === 'Absent' ? 'A' : st === 'Late' ? 'L' : st === 'Leave' ? 'V' : '');
+  const wide = data.days.length > 40;
+  let y = M;
+  const header = () => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.text(context.institute.name || '', M, y + 10);
+    doc.setFontSize(10);
+    doc.text(data.title, M, y + 25);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(data.subtitle, M, y + 36);
+    y += 46;
+    doc.setFillColor(230, 233, 238);
+    doc.rect(M, y, W - 2 * M, 16, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    let x = M;
+    doc.text('Reg #', x + 2, y + 11);
+    x += fixedW.reg;
+    doc.text('Student', x + 2, y + 11);
+    x += fixedW.name;
+    doc.setFontSize(wide ? 5 : 7);
+    data.days.forEach((d) => {
+      if (data.closed?.[d]) {
+        doc.setFillColor(205, 208, 214);
+        doc.rect(x, y, dayW, 16, 'F');
+      }
+      doc.text(String(Number(d.slice(8))), x + dayW / 2, y + 11, { align: 'center' });
+      x += dayW;
+    });
+    doc.setFontSize(7);
+    ['P', 'L', 'A', 'V'].forEach((h) => {
+      doc.text(h, x + fixedW.tot / 2, y + 11, { align: 'center' });
+      x += fixedW.tot;
+    });
+    doc.text('%', x + fixedW.pct / 2, y + 11, { align: 'center' });
+    y += 16;
+    doc.setFont('helvetica', 'normal');
+  };
+  header();
+  const rh = 13;
+  data.rows.forEach((r) => {
+    if (y + rh > H - M - 24) {
+      doc.addPage();
+      y = M;
+      header();
+    }
+    doc.setFontSize(7);
+    let x = M;
+    doc.text(String(r.regNo || ''), x + 2, y + 9);
+    x += fixedW.reg;
+    doc.text(doc.splitTextToSize(r.name || '', fixedW.name - 4)[0] || '', x + 2, y + 9);
+    x += fixedW.name;
+    data.days.forEach((d) => {
+      if (data.closed?.[d]) {
+        doc.setFillColor(238, 239, 242);
+        doc.rect(x, y, dayW, rh, 'F');
+        doc.setTextColor(120, 120, 120);
+        doc.text(data.closed[d], x + dayW / 2, y + 9, { align: 'center' });
+        x += dayW;
+        return;
+      }
+      const st = r.cells[d];
+      if (st === 'Absent') doc.setTextColor(200, 30, 30);
+      else if (st === 'Late') doc.setTextColor(190, 120, 0);
+      else doc.setTextColor(0, 0, 0);
+      doc.text(letter(st), x + dayW / 2, y + 9, { align: 'center' });
+      x += dayW;
+    });
+    doc.setTextColor(0, 0, 0);
+    [r.present, r.late, r.absent, r.leave].forEach((n) => {
+      doc.text(String(n), x + fixedW.tot / 2, y + 9, { align: 'center' });
+      x += fixedW.tot;
+    });
+    doc.text(r.percent, x + fixedW.pct / 2, y + 9, { align: 'center' });
+    doc.setDrawColor(215, 218, 224);
+    doc.line(M, y + rh, W - M, y + rh);
+    y += rh;
+  });
+  // Signature spots: kept together on the last page, below the register.
+  if (y + 70 > H - M - 14) {
+    doc.addPage();
+    y = M;
+  }
+  const sigY = Math.max(y + 46, H - M - 40);
+  const sigW = (W - 2 * M - 2 * 60) / 3;
+  ['Class Teacher', 'Section Head', 'Principal'].forEach((role, i) => {
+    const x = M + i * (sigW + 60);
+    doc.setDrawColor(60, 60, 60);
+    doc.line(x, sigY, x + sigW, sigY);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(40, 40, 40);
+    doc.text(role, x + sigW / 2, sigY + 11, { align: 'center' });
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(90, 90, 90);
+  doc.text('P = Present, L = Late, A = Absent, V = Leave, H = Holiday, W = Weekly off. Percentage = (Present + Late) / (Present + Late + Absent); Leave, holidays and days not taken are not counted.', M, H - M);
+  return doc;
+}
+
+export async function exportAttendanceRegisterPdf(data: AttendanceRegisterPdf, context: PdfExportContext, filename: string) {
+  buildAttendanceRegisterDoc(data, context).save(filename);
+}
+
+export interface AttendanceStatementPdf {
+  student: { name: string; regNo: string; fatherName?: string; className: string };
+  from: string;
+  to: string;
+  /** First day that counts for this student, when later than `from`. */
+  countedFrom?: string;
+  totals: { present: number; late: number; absent: number; leave: number; percent: number | null };
+  months: { month: string; present: number; late: number; absent: number; leave: number; percent: number | null }[];
+  exceptions: { date: string; status: string; remark: string }[];
+}
+
+const pctText = (p: number | null | undefined) => (p == null ? '-' : `${p}%`);
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** One-student attendance statement (for parents): totals, month by month, and every absence, late and leave. */
+export function buildAttendanceStatementDoc(data: AttendanceStatementPdf, context: PdfExportContext): jsPDF {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 40;
+  let y = M;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text(context.institute.name || '', M, y + 12);
+  doc.setFontSize(11);
+  doc.text('Student Attendance Statement', M, y + 30);
+  y += 48;
+  doc.setFontSize(9);
+  const info: [string, string][] = [
+    ['Student', data.student.name],
+    ['Reg #', data.student.regNo || ''],
+    ["Father's name", data.student.fatherName || ''],
+    ['Class', data.student.className || ''],
+    ['Period', `${data.from} to ${data.to}`],
+    ...(data.countedFrom && data.countedFrom > data.from ? [['Counted from', `${data.countedFrom} (attendance start)`] as [string, string]] : []),
+  ];
+  info.forEach(([k, v]) => {
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${k}:`, M, y);
+    doc.setFont('helvetica', 'normal');
+    doc.text(v, M + 80, y);
+    y += 14;
+  });
+  y += 6;
+  // Totals boxes
+  const boxes: [string, string][] = [
+    ['Present', String(data.totals.present)],
+    ['Late', String(data.totals.late)],
+    ['Absent', String(data.totals.absent)],
+    ['Leave', String(data.totals.leave)],
+    ['Attendance', pctText(data.totals.percent)],
+  ];
+  const bw = (W - 2 * M - 4 * 8) / 5;
+  boxes.forEach(([k, v], i) => {
+    const x = M + i * (bw + 8);
+    doc.setDrawColor(200, 204, 210);
+    doc.setFillColor(246, 247, 249);
+    doc.rect(x, y, bw, 40, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(k, x + bw / 2, y + 14, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.text(v, x + bw / 2, y + 32, { align: 'center' });
+  });
+  y += 58;
+
+  const table = (title: string, cols: { h: string; w: number; right?: boolean }[], rows: string[][]) => {
+    const scale = (W - 2 * M) / cols.reduce((a, c) => a + c.w, 0);
+    const widths = cols.map((c) => c.w * scale);
+    const head = () => {
+      doc.setFillColor(230, 233, 238);
+      doc.rect(M, y, W - 2 * M, 16, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      let x = M;
+      cols.forEach((c, i) => {
+        doc.text(c.h, c.right ? x + widths[i] - 4 : x + 4, y + 11, { align: c.right ? 'right' : 'left' });
+        x += widths[i];
+      });
+      y += 16;
+    };
+    if (y + 60 > H - M) { doc.addPage(); y = M; }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text(title, M, y + 4);
+    y += 12;
+    head();
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    if (!rows.length) {
+      doc.text('None in this period.', M + 4, y + 11);
+      y += 20;
+      return;
+    }
+    rows.forEach((r) => {
+      const cells = r.map((t, i) => doc.splitTextToSize(t, widths[i] - 8) as string[]);
+      const rh = Math.max(...cells.map((c) => c.length)) * 10 + 5;
+      if (y + rh > H - M - 16) { doc.addPage(); y = M; head(); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); }
+      let x = M;
+      cells.forEach((lns, i) => {
+        doc.text(lns, cols[i].right ? x + widths[i] - 4 : x + 4, y + 10, { align: cols[i].right ? 'right' : 'left' });
+        x += widths[i];
+      });
+      doc.setDrawColor(215, 218, 224);
+      doc.line(M, y + rh, W - M, y + rh);
+      y += rh;
+    });
+    y += 14;
+  };
+  table(
+    'Month by month',
+    [{ h: 'Month', w: 80 }, { h: 'Present', w: 60, right: true }, { h: 'Late', w: 60, right: true }, { h: 'Absent', w: 60, right: true }, { h: 'Leave', w: 60, right: true }, { h: 'Attendance', w: 80, right: true }],
+    data.months.map((m) => [m.month, String(m.present), String(m.late), String(m.absent), String(m.leave), pctText(m.percent)])
+  );
+  table(
+    'Absences, late arrivals and leave',
+    [{ h: 'Date', w: 80 }, { h: 'Day', w: 50 }, { h: 'Status', w: 70 }, { h: 'Remark', w: 300 }],
+    data.exceptions.map((e) => [e.date, WEEKDAY_SHORT[new Date(`${e.date}T00:00:00Z`).getUTCDay()], e.status, e.remark])
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 100, 100);
+  doc.text('Attendance = (Present + Late) / (Present + Late + Absent). Leave, holidays, weekly off days and days not taken are not counted.', M, H - M + 8);
+  return doc;
+}
+
+export async function exportAttendanceStatementPdf(data: AttendanceStatementPdf, context: PdfExportContext, filename: string) {
+  buildAttendanceStatementDoc(data, context).save(filename);
+}
+
+export interface DailyAttendancePdf {
+  date: string;
+  closedNote?: string;
+  rows: { className: string; students: number; taken: boolean; present: number; late: number; absent: number; leave: number }[];
+}
+
+/** One-page principal's report: attendance totals by class for a single day. */
+export function buildDailyAttendanceReportDoc(data: DailyAttendancePdf, context: PdfExportContext): jsPDF {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 40;
+  let y = M;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text(context.institute.name || '', M, y + 12);
+  doc.setFontSize(11);
+  doc.text('Daily Attendance Report', M, y + 30);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  const wd = WEEKDAY_SHORT[new Date(`${data.date}T00:00:00Z`).getUTCDay()];
+  doc.text(`Date: ${data.date} (${wd})${data.closedNote ? `   |   ${data.closedNote}` : ''}`, M, y + 46);
+  y += 62;
+  const cols = [
+    { h: 'Class', w: 130 }, { h: 'Students', w: 55, r: true }, { h: 'Status', w: 65 },
+    { h: 'Present', w: 55, r: true }, { h: 'Late', w: 45, r: true }, { h: 'Absent', w: 55, r: true }, { h: 'Leave', w: 45, r: true }, { h: 'Attendance', w: 65, r: true },
+  ];
+  const scale = (W - 2 * M) / cols.reduce((a, c) => a + c.w, 0);
+  const widths = cols.map((c) => c.w * scale);
+  const head = () => {
+    doc.setFillColor(230, 233, 238);
+    doc.rect(M, y, W - 2 * M, 18, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    let x = M;
+    cols.forEach((c, i) => { doc.text(c.h, c.r ? x + widths[i] - 4 : x + 4, y + 12, { align: c.r ? 'right' : 'left' }); x += widths[i]; });
+    y += 18;
+  };
+  head();
+  const line = (cells: string[], bold = false) => {
+    if (y + 18 > H - M) { doc.addPage(); y = M; head(); }
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(8.5);
+    let x = M;
+    cells.forEach((t, i) => { doc.text(t, cols[i].r ? x + widths[i] - 4 : x + 4, y + 12, { align: cols[i].r ? 'right' : 'left' }); x += widths[i]; });
+    doc.setDrawColor(215, 218, 224);
+    doc.line(M, y + 17, W - M, y + 17);
+    y += 17;
+  };
+  const tot = { students: 0, present: 0, late: 0, absent: 0, leave: 0 };
+  data.rows.forEach((r) => {
+    const status = data.closedNote ? 'Closed' : r.taken ? 'Taken' : 'Not taken';
+    tot.students += r.students;
+    if (r.taken) { tot.present += r.present; tot.late += r.late; tot.absent += r.absent; tot.leave += r.leave; }
+    const base = r.present + r.late + r.absent;
+    line([r.className, String(r.students), status, r.taken ? String(r.present) : '-', r.taken ? String(r.late) : '-', r.taken ? String(r.absent) : '-', r.taken ? String(r.leave) : '-', r.taken && base ? `${Math.round(((r.present + r.late) / base) * 1000) / 10}%` : '-']);
+  });
+  const tb = tot.present + tot.late + tot.absent;
+  line(['Total', String(tot.students), '', String(tot.present), String(tot.late), String(tot.absent), String(tot.leave), tb ? `${Math.round(((tot.present + tot.late) / tb) * 1000) / 10}%` : '-'], true);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 100, 100);
+  doc.text('Totals include only classes whose attendance was taken. Attendance = (Present + Late) / (Present + Late + Absent); Leave is not counted.', M, y + 20);
+  return doc;
+}
+
+export async function exportDailyAttendanceReportPdf(data: DailyAttendancePdf, context: PdfExportContext, filename: string) {
+  buildDailyAttendanceReportDoc(data, context).save(filename);
+}

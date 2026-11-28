@@ -1,23 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import jsQR from 'jsqr';
-import { Camera, CameraOff, Keyboard, QrCode, Trash2, Volume2, VolumeX, X, CheckCircle, AlertCircle } from 'lucide-react';
+import { Camera, CameraOff, QrCode, Trash2, Volume2, VolumeX, X, CheckCircle, AlertCircle } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { apiScanVoucher } from '../../services/apiSync';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { useQrCamera } from '../../hooks/useQrCamera';
+import { beep } from '../../utils/beep';
 import { DatePicker } from '../DatePicker';
 import { NumericInput } from '../NumericInput';
 import { formatCurrency, formatMonthName } from '../../utils/feeMath';
 import { PAYMENT_MODES, paymentModeText, type PaymentMode } from '../../utils/paymentMode';
 import {
-  checkScannedVoucher,
+  precheckScan,
+  type ScannedVoucherInfo,
   loadScanSettings,
   saveScanSettings,
   scanSettingsKey,
   voucherRemaining,
+  isSettled,
+  rowBaseAmount,
 } from '../../utils/scanCollect';
 
 interface Row {
+  v: ScannedVoucherInfo; // what the server said about the voucher when it was scanned
   voucherId: string;
   fine: string; // typed by the operator; '' means none
+  amount: string; // typed by the operator for an already-paid voucher; ignored otherwise
   date: string; // collection date, taken from the window's date when the voucher was scanned
   mode: PaymentMode; // payment mode, taken from the window's mode when the voucher was scanned
 }
@@ -28,33 +35,8 @@ interface Props {
 
 type Notice = { tone: 'ok' | 'error'; text: string } | null;
 
-// ---- Short sounds (Web Audio, no files). The context is created on first use, after a click. ----------------
-let audioCtx: AudioContext | null = null;
-function beep(kind: 'ok' | 'error') {
-  try {
-    const Ctor = window.AudioContext || (window as any).webkitAudioContext;
-    if (!Ctor) return;
-    audioCtx = audioCtx || new Ctor();
-    if (audioCtx.state === 'suspended') void audioCtx.resume();
-    const tones = kind === 'ok' ? [{ f: 880, at: 0, len: 0.09 }] : [{ f: 220, at: 0, len: 0.12 }, { f: 220, at: 0.17, len: 0.12 }];
-    tones.forEach(({ f, at, len }) => {
-      const osc = audioCtx!.createOscillator();
-      const gain = audioCtx!.createGain();
-      osc.frequency.value = f;
-      osc.type = 'sine';
-      gain.gain.value = 0.15;
-      osc.connect(gain).connect(audioCtx!.destination);
-      const t0 = audioCtx!.currentTime + at;
-      osc.start(t0);
-      osc.stop(t0 + len);
-    });
-  } catch {
-    /* no audio available: silently carry on */
-  }
-}
-
 export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
-  const { vouchers, students, classes, currentUser, isMonthLocked, collectScannedVouchers, financialSaving, showToast } = useApp();
+  const { currentUser, collectScannedVouchers, financialSaving, showToast } = useApp();
 
   const storageKey = scanSettingsKey(currentUser?.institutionId);
   const safeStorage = (): Storage | undefined => {
@@ -69,51 +51,66 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
   const [date, setDate] = useState(initial.date);
   const [mode, setMode] = useState<PaymentMode>(initial.mode);
   const [muted, setMuted] = useState(initial.muted);
-  const [cameraId, setCameraId] = useState(initial.cameraId);
   const [rows, setRows] = useState<Row[]>([]);
   const [scanText, setScanText] = useState('');
   const [notice, setNotice] = useState<Notice>(null);
   const [posting, setPosting] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
-  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
-  const [cameraOn, setCameraOn] = useState(false);
-  const [cameraError, setCameraError] = useState('');
-
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const lastCamCode = useRef<{ code: string; at: number }>({ code: '', at: 0 });
-
-  // Remember date, mode, sound and camera for the next session (this browser, this school).
-  useEffect(() => {
-    saveScanSettings(safeStorage(), storageKey, { date, mode, muted, cameraId });
-  }, [date, mode, muted, cameraId, storageKey]);
 
 
-  const studentById = useMemo(() => new Map(students.map((s) => [s.id, s])), [students]);
-  const classById = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
-  const voucherById = useMemo(() => new Map(vouchers.map((v) => [v.id, v])), [vouchers]);
 
   const sound = (kind: 'ok' | 'error') => {
     if (!muted) beep(kind);
   };
 
   // ---- A code arrived from the keyboard scanner, the camera or the keyboard ---------------------------
-  const handleCode = useCallback(
-    (raw: string) => {
-      const res = checkScannedVoucher(raw, vouchers, rows.map((r) => r.voucherId), isMonthLocked, formatMonthName);
-      if ('reason' in res) {
-        setNotice({ tone: 'error', text: res.reason });
-        sound('error');
-        return;
-      }
-      setRows((prev) => [{ voucherId: res.voucher.id, fine: '', date, mode }, ...prev]);
-      setNotice(null);
-      sound('ok');
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vouchers, rows, isMonthLocked, studentById, muted, date, mode]
-  );
-  const handleCodeRef = useRef(handleCode);
-  handleCodeRef.current = handleCode;
+  const rowsRef = useRef<Row[]>([]);
+  rowsRef.current = rows;
+  const optionsRef = useRef({ date, mode, muted });
+  optionsRef.current = { date, mode, muted };
+  const handleCode = useCallback(async (raw: string) => {
+    const play = (kind: 'ok' | 'error') => {
+      if (!optionsRef.current.muted) beep(kind);
+    };
+    const pre = precheckScan(raw, rowsRef.current.map((r) => r.v));
+    if (pre.ok === false) {
+      setNotice({ tone: 'error', text: pre.reason });
+      play('error');
+      return;
+    }
+    // The server decides whether this voucher can take a payment, so this screen follows the same rules as every other.
+    const res = await apiScanVoucher(pre.code);
+    if (!res.success || !res.result) {
+      setNotice({ tone: 'error', text: res.error || 'The scan could not be checked.' });
+      play('error');
+      return;
+    }
+    if ('reason' in res.result) {
+      setNotice({ tone: 'error', text: res.result.reason });
+      play('error');
+      return;
+    }
+    const v = res.result.voucher;
+    if (rowsRef.current.some((r) => r.voucherId === v.voucherId)) {
+      setNotice({ tone: 'error', text: `${v.voucherNo} is already in the list.` });
+      play('error');
+      return;
+    }
+    const { date: d, mode: m } = optionsRef.current;
+    const row: Row = { v, voucherId: v.voucherId, fine: '', amount: '', date: d, mode: m };
+    rowsRef.current = [row, ...rowsRef.current];
+    setRows(rowsRef.current);
+    setNotice(null);
+    play('ok');
+  }, []);
+  const {
+    videoRef, cameras, cameraOn, setCameraOn, cameraId, setCameraId, cameraError, cameraAvailable, cameraUnavailableReason,
+  } = useQrCamera(handleCode, initial.cameraId);
+
+  // Remember date, mode, sound and camera for the next session (this browser, this school).
+  useEffect(() => {
+    saveScanSettings(safeStorage(), storageKey, { date, mode, muted, cameraId });
+  }, [date, mode, muted, cameraId, storageKey]);
 
   const onScanKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' || e.key === 'Tab') {
@@ -124,133 +121,46 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
       }
       e.preventDefault();
       setScanText('');
-      handleCode(text);
+      void handleCode(text);
       return;
     }
   };
 
-  // ---- Cameras present (counted without asking permission) -----------------------------------------------
-  const hasMediaApi = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
-  const secure = typeof window !== 'undefined' && window.isSecureContext;
-  useEffect(() => {
-    if (!navigator.mediaDevices?.enumerateDevices) return;
-    void navigator.mediaDevices
-      .enumerateDevices()
-      .then((d) => setCameras(d.filter((x) => x.kind === 'videoinput')))
-      .catch(() => undefined);
-  }, []);
-
-  const cameraAvailable = hasMediaApi && secure && cameras.length > 0;
-  const cameraUnavailableReason = cameraAvailable
-    ? ''
-    : !hasMediaApi || !secure
-    ? 'Camera unavailable: this page needs HTTPS.'
-    : 'No camera found on this device.';
-
-  // ---- Camera scanning --------------------------------------------------------------------------------
-  useEffect(() => {
-    if (!cameraOn) return;
-    let stopped = false;
-    let timer = 0;
-    let stream: MediaStream | null = null;
-    setCameraError('');
-    void (async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: cameraId ? { deviceId: { exact: cameraId } } : { facingMode: 'environment' },
-          audio: false,
-        });
-        if (stopped) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        const video = videoRef.current!;
-        video.srcObject = stream;
-        await video.play();
-        // After permission the browser reveals device names.
-        void navigator.mediaDevices.enumerateDevices().then((d) => !stopped && setCameras(d.filter((x) => x.kind === 'videoinput')));
-
-        const Detector = (window as any).BarcodeDetector;
-        let detector: any = null;
-        if (Detector) {
-          try {
-            const formats: string[] = (await Detector.getSupportedFormats?.()) || ['qr_code'];
-            if (formats.includes('qr_code')) detector = new Detector({ formats: ['qr_code'] });
-          } catch {
-            detector = null;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-        const tick = async () => {
-          if (stopped) return;
-          try {
-            let code = '';
-            if (video.readyState >= 2 && video.videoWidth > 0) {
-              if (detector) {
-                const found = await detector.detect(video);
-                code = found?.[0]?.rawValue || '';
-              } else if (ctx) {
-                const w = Math.min(640, video.videoWidth);
-                const h = Math.round((video.videoHeight / video.videoWidth) * w);
-                canvas.width = w;
-                canvas.height = h;
-                ctx.drawImage(video, 0, 0, w, h);
-                const img = ctx.getImageData(0, 0, w, h);
-                code = jsQR(img.data, w, h)?.data || '';
-              }
-            }
-            const now = Date.now();
-            if (code && !(code === lastCamCode.current.code && now - lastCamCode.current.at < 3000)) {
-              lastCamCode.current = { code, at: now };
-              handleCodeRef.current(code);
-            }
-          } catch {
-            /* a bad frame: try the next one */
-          }
-          timer = window.setTimeout(() => void tick(), 150);
-        };
-        void tick();
-      } catch (err: any) {
-        const name = err?.name || '';
-        setCameraError(
-          name === 'NotAllowedError'
-            ? 'Camera permission was refused. Allow the camera for this site in the browser, then try again.'
-            : name === 'NotFoundError' || name === 'OverconstrainedError'
-            ? 'That camera is not available. Pick another one.'
-            : 'Could not start the camera.'
-        );
-        setCameraOn(false);
-      }
-    })();
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-      stream?.getTracks().forEach((t) => t.stop());
-      if (videoRef.current) videoRef.current.srcObject = null;
-    };
-  }, [cameraOn, cameraId]);
-
   // ---- List maths --------------------------------------------------------------------------------------
-  const lines = rows
-    .map((r) => {
-      const v = voucherById.get(r.voucherId);
-      if (!v) return null;
-      const fine = Math.max(0, Number(r.fine) || 0);
-      return { row: r, voucher: v, remaining: voucherRemaining(v), fine };
-    })
-    .filter((x): x is NonNullable<typeof x> => !!x);
-  const totalRemaining = lines.reduce((s, l) => s + l.remaining, 0);
+  const lines = rows.map((r) => {
+    const v = r.v;
+    const fine = Math.max(0, Number(r.fine) || 0);
+    const settled = isSettled(v);
+    const base = rowBaseAmount(v, r.amount);
+    return { row: r, voucher: v, remaining: voucherRemaining(v), settled, base, fine };
+  });
+  const totalRemaining = lines.reduce((s, l) => s + l.base, 0);
+  const missingAmount = lines.some((l) => l.settled && l.base <= 0);
   const totalFine = lines.reduce((s, l) => s + l.fine, 0);
 
   const post = async () => {
     if (posting || financialSaving || lines.length === 0) return;
+    if (missingAmount) {
+      setNotice({ tone: 'error', text: 'Enter the amount received for each voucher marked Already paid.' });
+      sound('error');
+      return;
+    }
     setPosting(true);
     try {
       const res = await collectScannedVouchers(
         // The list shows the newest scan first; send in scan order so the first voucher scanned sets the session date.
-        [...lines].reverse().map((l) => ({ voucherId: l.voucher.id, fine: l.fine, date: l.row.date, paymentMode: l.row.mode }))
+        [...lines].reverse().map((l) => ({
+          voucherId: l.voucher.voucherId,
+          voucherNo: l.voucher.voucherNo,
+          studentId: l.voucher.studentId,
+          month: l.voucher.month,
+          netDue: l.voucher.netDue,
+          amountPaid: l.voucher.amountPaid,
+          fine: l.fine,
+          amount: l.settled ? l.base : undefined,
+          date: l.row.date,
+          paymentMode: l.row.mode,
+        }))
       );
       if (res.success) {
         showToast(`Recorded ${res.count} collection${res.count === 1 ? '' : 's'}, total ${formatCurrency(res.total || 0)}.`, 'success');
@@ -334,11 +244,14 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
           </button>
         </div>
 
-        {/* Scan input, hardware status, camera */}
+        {/* Work area: scan input and list on the left, camera (when on) on the right */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+        {/* Scan input and camera button */}
         <div className="px-4 sm:px-5 py-3 space-y-2.5 shrink-0">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[220px]">
-              <Keyboard className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <QrCode className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 value={scanText}
                 onChange={(e) => setScanText(e.target.value)}
@@ -346,7 +259,7 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="Scan a voucher QR code (or type the voucher number and press Enter)"
-                className="w-full pl-9 pr-3 py-2.5 border-2 border-teal-300 focus:border-teal-500 rounded-xl text-sm font-mono outline-hidden bg-white"
+                className="w-full h-10 pl-9 pr-3 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition shadow-xs"
                 aria-label="Scan voucher"
               />
             </div>
@@ -366,30 +279,6 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
 
           {cameraError && <p className="text-xs font-semibold text-rose-700">{cameraError}</p>}
 
-          {cameraOn && (
-            <div className="flex flex-col sm:flex-row gap-3 items-start">
-              <video ref={videoRef} playsInline muted className="w-full sm:w-72 aspect-video rounded-xl bg-black object-cover border border-slate-300" />
-              <div className="space-y-1.5 text-xs text-slate-600">
-                <p>Hold the voucher QR code in front of the camera. Each voucher is added once.</p>
-                {cameras.length > 1 && (
-                  <select
-                    value={cameraId}
-                    onChange={(e) => setCameraId(e.target.value)}
-                    className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs"
-                    aria-label="Camera"
-                  >
-                    <option value="">Default (rear) camera</option>
-                    {cameras.map((c, i) => (
-                      <option key={c.deviceId || i} value={c.deviceId}>
-                        {c.label || `Camera ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            </div>
-          )}
-
           {notice && (
             <div
               className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs font-semibold ${
@@ -404,20 +293,20 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
         </div>
 
         {/* Scanned list */}
-        <div className="px-4 sm:px-5 pb-3 flex-1 min-h-0 overflow-y-auto">
+        <div className="px-4 sm:px-5 pb-3 flex-1 min-h-0 overflow-y-auto flex flex-col">
           {lines.length === 0 ? (
-            <div className="border-2 border-dashed border-slate-200 rounded-xl py-10 text-center text-sm text-slate-400">
-              Scanned vouchers will appear here. Nothing is recorded until you press <strong className="text-slate-500">Record</strong>.
+            <div className="flex-1 min-h-40 flex items-center justify-center border-2 border-dashed border-slate-200 rounded-xl px-4 text-center text-sm text-slate-400">
+              Scanned vouchers will appear here. Nothing is recorded until you press{' '}<strong className="text-slate-500">Record</strong>.
             </div>
           ) : (
-            <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="border border-slate-200 rounded-xl overflow-x-auto shrink-0">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 font-bold text-slate-700 border-b border-slate-200 sticky top-0 z-10">
                   <tr>
                     <th className="p-2.5 w-8">#</th>
                     <th className="p-2.5">Voucher</th>
                     <th className="p-2.5">Student</th>
-                    <th className="p-2.5 w-40">Date</th>
+                    <th className="p-2.5 w-52">Date</th>
                     <th className="p-2.5 w-32">Mode</th>
                     <th className="p-2.5 text-right w-32">Voucher amount</th>
                     <th className="p-2.5 text-right w-36">Fine</th>
@@ -426,20 +315,18 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {lines.map((l, i) => {
-                    const stu = studentById.get(l.voucher.studentId);
-                    const cls = classById.get(l.voucher.classId);
                     return (
                       <tr key={l.row.voucherId}>
                         <td className="p-2.5 text-slate-400">{lines.length - i}</td>
                         <td className="p-2.5">
-                          <div className="font-mono font-bold text-slate-800">{l.voucher.voucherNo}</div>
+                          <div className="font-mono font-bold text-slate-800 whitespace-nowrap">{l.voucher.voucherNo}</div>
                           <div className="text-[10px] text-slate-500">{formatMonthName(l.voucher.month)}</div>
                         </td>
-                        <td className="p-2.5">
-                          <div className="font-semibold text-slate-800">{stu?.name || 'Unknown student'}</div>
+                        <td className="p-2.5 min-w-36">
+                          <div className="font-semibold text-slate-800">{l.voucher.studentName || 'Unknown student'}</div>
                           <div className="text-[10px] text-slate-500">
-                            {stu?.regNo ? `Reg #${stu.regNo}` : ''}
-                            {cls ? ` · ${cls.name}` : ''}
+                            {l.voucher.regNo ? `Reg #${l.voucher.regNo}` : ''}
+                            {l.voucher.className ? ` · ${l.voucher.className}` : ''}
                           </div>
                         </td>
                         <td className="p-2.5">
@@ -467,7 +354,25 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
                             ))}
                           </select>
                         </td>
-                        <td className="p-2.5 text-right font-bold text-slate-900">{formatCurrency(l.remaining)}</td>
+                        <td className="p-2.5 text-right">
+                          {l.settled ? (
+                            <div className="flex flex-col items-end gap-0.5">
+                              <span className="text-[10px] font-bold text-amber-700 bg-amber-100 border border-amber-300 px-1.5 rounded">Already paid</span>
+                              <NumericInput
+                                value={l.row.amount}
+                                min={0}
+                                placeholder="Amount"
+                                aria-label={`Amount received for ${l.voucher.voucherNo}`}
+                                onChange={(e) =>
+                                  setRows((prev) => prev.map((r) => (r.voucherId === l.row.voucherId ? { ...r, amount: e.target.value } : r)))
+                                }
+                                className="w-28 p-1.5 text-right bg-white border border-amber-300 focus:border-amber-500 rounded-lg text-xs outline-hidden"
+                              />
+                            </div>
+                          ) : (
+                            <span className="font-bold text-slate-900">{formatCurrency(l.remaining)}</span>
+                          )}
+                        </td>
                         <td className="p-2.5 text-right">
                           <NumericInput
                             value={l.row.fine}
@@ -499,6 +404,31 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
               </table>
             </div>
           )}
+        </div>
+
+        </div>
+        {/* Camera preview: its own column beside the list, so the list keeps its height */}
+        {cameraOn && (
+          <aside className="shrink-0 lg:w-64 border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+            <video ref={videoRef} playsInline muted className="w-full max-h-28 lg:max-h-none aspect-video rounded-xl bg-black object-cover border border-slate-300" />
+            <p className="text-xs text-slate-600">Hold the voucher QR code in front of the camera. Each voucher is added once.</p>
+            {cameras.length > 1 && (
+              <select
+                value={cameraId}
+                onChange={(e) => setCameraId(e.target.value)}
+                className="w-full border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-xs"
+                aria-label="Camera"
+              >
+                <option value="">Default (rear) camera</option>
+                {cameras.map((c, i) => (
+                  <option key={c.deviceId || i} value={c.deviceId}>
+                    {c.label || `Camera ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+            )}
+          </aside>
+        )}
         </div>
 
         {/* Footer: totals and the Record button */}

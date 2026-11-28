@@ -1,16 +1,15 @@
+import { DatePicker } from './DatePicker';
+import { NumericInput } from './NumericInput';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { DEFAULT_PAYMENT_MODE, type PaymentMode } from '../utils/paymentMode';
 import { useApp } from '../context/AppContext';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { FeeVoucher, VoucherStatus, ParticularKind, VoucherItem } from '../types';
 import { buildLatestVoucherMap, compareRegNo, formatCurrency, formatMonthName, getAppliedFineAmount, getEffectiveMultiple, getMonthPickerWindow, getNextMonthString, mergeWithDataMonths, roundUpToMultiple, VoucherPreviewCalculation, getCurrencyCode } from '../utils/feeMath';
 import { MonthPicker } from './MonthPicker';
-import { DatePicker } from './DatePicker';
 import { PrintVoucherModal } from './PrintVoucherModal';
 import { ExportPdfModal } from './ExportPdfModal';
 import { StudentAvatar } from './StudentAvatar';
-import { VoucherParticularsEditor } from './VoucherParticularsEditor';
 import { RecordsPerPageSelector } from './RecordsPerPageSelector';
 import { DeleteVoucherModal, DeleteModalState } from './vouchers/DeleteVoucherModal';
 import { PolicyConsequenceModal, PolicyConfirmModalState } from './vouchers/PolicyConsequenceModal';
@@ -18,6 +17,7 @@ import { CarryForwardModal, CarryModalState } from './vouchers/CarryForwardModal
 import { UndoCarryModal, UndoCarryModalState } from './vouchers/UndoCarryModal';
 import { VoucherDetailModal } from './vouchers/VoucherDetailModal';
 import { CollectPaymentModal } from './vouchers/CollectPaymentModal';
+import { useCollectPayment } from '../hooks/useCollectPayment';
 import {
   AlertTriangle,
   ArrowDown,
@@ -54,7 +54,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { NumericInput } from './NumericInput';
 
 export const VouchersView: React.FC = () => {
   const {
@@ -67,8 +66,6 @@ export const VouchersView: React.FC = () => {
     templates,
     previewVoucherGeneration,
     commitVoucherGeneration,
-    collectVoucherPayment,
-    updateVoucherParticulars,
     reissueVoucher,
     previewReissue,
     getDownstreamVouchersInfo,
@@ -182,28 +179,9 @@ export const VouchersView: React.FC = () => {
   // PDF Export Modal State
   const [exportPdfVouchers, setExportPdfVouchers] = useState<FeeVoucher[] | null>(null);
 
-  // Collect Modal
-  const [collectingVoucher, setCollectingVoucher] = useState<FeeVoucher | null>(null);
-  const [collectAmount, setCollectAmount] = useState<number | string>(0);
-  const [collectMode, setCollectMode] = useState<PaymentMode>(DEFAULT_PAYMENT_MODE);
-  const [collectRef, setCollectRef] = useState('');
-  const [collectNotes, setCollectNotes] = useState('');
-  const [collectDate, setCollectDate] = useState(new Date().toISOString().split('T')[0]);
-  const [collectItems, setCollectItems] = useState<VoucherItem[]>([]);
+  // Collect Modal (shared with Collections, Defaulters and the student ledger)
+  const collect = useCollectPayment();
 
-  // Calculations for collecting voucher
-  const collectDynamicNetDue = useMemo(() => {
-    if (collectItems.length > 0) {
-      const mult = getEffectiveMultiple(roundingEnabled, roundingMultiple, collectingVoucher?.roundingMultiple);
-      return roundUpToMultiple(collectItems.reduce((sum, p) => sum + (Number(p.amount) || 0), 0), mult);
-    }
-    return collectingVoucher ? collectingVoucher.netDue : 0;
-  }, [collectItems, collectingVoucher, roundingEnabled, roundingMultiple]);
-
-  const collectDynamicRemaining = useMemo(() => {
-    if (!collectingVoucher) return 0;
-    return Math.max(0, collectDynamicNetDue - collectingVoucher.amountPaid);
-  }, [collectDynamicNetDue, collectingVoucher]);
 
   // Generator Preview Sorting state (default: Reg # ascending)
   const [previewSortField, setPreviewSortField] = useState<string>('regNo');
@@ -410,8 +388,6 @@ export const VouchersView: React.FC = () => {
       setPrintingVoucher(null);
     } else if (exportPdfVouchers) {
       setExportPdfVouchers(null);
-    } else if (collectingVoucher) {
-      setCollectingVoucher(null);
     } else if (detailVoucher) {
       setDetailVoucher(null);
     } else if (showGeneratorModal) {
@@ -425,7 +401,6 @@ export const VouchersView: React.FC = () => {
     carryModal ||
     printingVoucher ||
     exportPdfVouchers ||
-    collectingVoucher ||
     detailVoucher ||
     showGeneratorModal
   ));
@@ -734,57 +709,7 @@ export const VouchersView: React.FC = () => {
     void executeCommitGeneration();
   };
 
-  const handleOpenCollectModal = (voucher: FeeVoucher) => {
-    setCollectingVoucher(voucher);
-    setCollectItems(voucher.particulars.map((p) => ({ ...p })));
-    const remaining = Math.max(0, voucher.netDue - voucher.amountPaid);
-    setCollectAmount(remaining > 0 ? remaining : voucher.netDue);
-    setCollectMode(DEFAULT_PAYMENT_MODE);
-    setCollectRef('');
-    setCollectNotes('');
-    setCollectDate(new Date().toISOString().split('T')[0]);
-  };
-
-  const handleSaveLineItemsOnly = async () => {
-    if (!collectingVoucher) return;
-    const res = await updateVoucherParticulars(collectingVoucher.id, collectItems);
-    if (res.success) {
-      showToast('Voucher line items and totals updated successfully!');
-      if (res.voucher) {
-        setCollectingVoucher(res.voucher);
-      }
-    } else {
-      showToast(res.error || 'Failed to update voucher particulars', 'error');
-    }
-  };
-
-  const handleSavePayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!collectingVoucher || financialSaving) return;
-
-    const numAmount = Number(collectAmount) || 0;
-    if (numAmount <= 0) {
-      showToast('Please enter a valid positive payment amount.', 'error');
-      return;
-    }
-
-    const res = await collectVoucherPayment(
-      collectingVoucher.id,
-      numAmount,
-      collectMode,
-      collectRef.trim() || undefined,
-      collectNotes.trim() || undefined,
-      collectDate || undefined,
-      collectItems
-    );
-
-    if (res.success) {
-      showToast('Payment recorded successfully! Voucher status and line items updated.');
-      setCollectingVoucher(null);
-    } else {
-      showToast(res.error || 'Failed to record payment', 'error');
-    }
-  };
+  const handleOpenCollectModal = (voucher: FeeVoucher) => collect.open(voucher);
 
   const handleOpenDeleteSingle = (v: FeeVoucher) => {
     const vTxns = transactions.filter((t) => t.voucherId === v.id);
@@ -2094,33 +2019,7 @@ export const VouchersView: React.FC = () => {
       )}
 
       {/* Collect Payment Modal */}
-      {collectingVoucher && (
-        <CollectPaymentModal
-          voucher={collectingVoucher}
-          students={students}
-          items={collectItems}
-          setItems={setCollectItems}
-          amount={collectAmount}
-          setAmount={setCollectAmount}
-          mode={collectMode}
-          setMode={setCollectMode}
-          refNo={collectRef}
-          setRefNo={setCollectRef}
-          notes={collectNotes}
-          setNotes={setCollectNotes}
-          date={collectDate}
-          setDate={setCollectDate}
-          themeColor={themeConfig?.color || 'teal'}
-          dynamicNetDue={collectDynamicNetDue}
-          dynamicRemaining={collectDynamicRemaining}
-          roundingEnabled={roundingEnabled}
-          roundingMultiple={roundingMultiple}
-          onSaveLineItems={handleSaveLineItemsOnly}
-          onSubmit={handleSavePayment}
-          onClose={() => setCollectingVoucher(null)}
-        />
-      )}
-
+      {collect.isOpen && <CollectPaymentModal collect={collect} themeColor={themeConfig?.color || 'teal'} />}
 
       {/* Detail Modal */}
       {detailVoucher && (

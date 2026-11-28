@@ -13,7 +13,7 @@ const toHex = ([r, g, b]: RGB) =>
 export const VOUCHER_RGB = {
   ink: [0, 0, 0] as RGB, // all text, borders and rules
   muted: [64, 64, 64] as RGB, // secondary labels (still print-safe, readable)
-  fill: [238, 238, 238] as RGB, // light fill: student box, particulars header, net due row
+  fill: [247, 247, 247] as RGB, // light fill: student box and net due row (half the strength of the earlier 238 grey)
   paper: [255, 255, 255] as RGB,
   border: [205, 205, 205] as RGB, // light neutral-grey border and rules
   tear: [110, 110, 110] as RGB, // tear-off line between copies
@@ -36,6 +36,13 @@ export const VOUCHER_FONT = {
   body: 7, // values, labels, line items, headings
   small: 6, // address, bank instructions, signatures
 };
+
+/**
+ * Longest label allowed on a flexible fee head (Flex1-4). Measured against the voucher: about 65 mm of the
+ * 88 mm column is left for the label after the amount, which fits ~23-31 wide capitals or ~45+ normal text.
+ * The voucher PDF still cuts by measured width, so a longer or wider label can never touch the amount.
+ */
+export const FLEX_LABEL_MAX_LENGTH = 32;
 
 /** Preview equivalents in px (same ratio as the PDF scale). */
 export const VOUCHER_FONT_PX = { title: 12, body: 10, small: 8.5 };
@@ -64,4 +71,9 @@ export const VOUCHER_STUDENT_ROWS = [
 export function formatLineItemAmount(amount: number): string {
   const n = Math.round(Number(amount) || 0);
   return (n < 0 ? '-' : '') + Math.abs(n).toLocaleString('en-US');
+}
+
+/** True when any of the four flex fee heads (Flex1-4) has a blank label; saving/collecting must be blocked then. */
+export function hasBlankFlexLabel(items: { kind: string; label?: string }[]): boolean {
+  return items.some((it) => /^Flex[1-4]$/.test(it.kind) && !(it.label || '').trim());
 }

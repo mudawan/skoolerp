@@ -10,4 +10,4 @@ coverage/
 *.sqlite
 *.zip
 .aistudio/
-backups/
+data/

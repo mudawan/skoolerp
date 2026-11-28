@@ -301,10 +301,10 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({
               onClick={(e) => handleStepMonth(-1, e)}
               disabled={isPrevStepDisabled}
               title="Previous Month"
-              style={{ color: preset.primaryColor }}
-              className="p-1 rounded-lg hover:opacity-80 active:scale-95 disabled:opacity-30 cursor-pointer transition"
+              style={{ background: preset.primaryColor, color: '#ffffff' }}
+              className="p-1 rounded-lg hover:brightness-90 active:scale-95 disabled:opacity-35 cursor-pointer transition shadow-2xs"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
+              <ChevronLeft className="w-4 h-4" strokeWidth={3} />
             </button>
           )}
 
@@ -333,10 +333,10 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({
               onClick={(e) => handleStepMonth(1, e)}
               disabled={isNextStepDisabled}
               title="Next Month"
-              style={{ color: preset.primaryColor }}
-              className="p-1 rounded-lg hover:opacity-80 active:scale-95 disabled:opacity-30 cursor-pointer transition"
+              style={{ background: preset.primaryColor, color: '#ffffff' }}
+              className="p-1 rounded-lg hover:brightness-90 active:scale-95 disabled:opacity-35 cursor-pointer transition shadow-2xs"
             >
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-4 h-4" strokeWidth={3} />
             </button>
           )}
         </div>
@@ -358,7 +358,7 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({
               title="Previous Year"
               className="p-0.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition cursor-pointer disabled:opacity-30"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
+              <ChevronLeft className="w-4 h-4" strokeWidth={3} />
             </button>
 
             <div className="flex items-center gap-1">
@@ -377,7 +377,7 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({
               title="Next Year"
               className="p-0.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition cursor-pointer disabled:opacity-30"
             >
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-4 h-4" strokeWidth={3} />
             </button>
           </div>
 

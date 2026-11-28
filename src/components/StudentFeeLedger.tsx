@@ -1,3 +1,5 @@
+import { CollectPaymentModal } from './vouchers/CollectPaymentModal';
+import { useCollectPayment } from '../hooks/useCollectPayment';
 import React, { useState, useMemo, useEffect } from 'react';
 import { CSV_VOUCHER_NO, CSV_REFERENCE_NO } from '../utils/csvHeaders';
 import { DEFAULT_PAYMENT_MODE, paymentModeText } from '../utils/paymentMode';
@@ -9,8 +11,7 @@ import { downloadCsv } from '../utils/csv';
 import { exportStudentFeeLedgerPdf, printStudentFeeLedgerPdf } from '../utils/pdfGenerator';
 import { StudentAvatar } from './StudentAvatar';
 import { PrintVoucherModal } from './PrintVoucherModal';
-import { DatePicker } from './DatePicker';
-import { VoucherParticularsEditor } from './VoucherParticularsEditor';
+import { WriteOffModal } from './WriteOffModal';
 import {
   AlertCircle,
   ArrowUpDown,
@@ -40,7 +41,6 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { NumericInput } from './NumericInput';
 
 interface StudentFeeLedgerProps {
   initialStudentId?: string;
@@ -65,13 +65,13 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
     templates,
     roundingMultiple,
     roundingEnabled,
-    collectVoucherPayment,
     financialSaving,
-    updateVoucherParticulars,
     hasPermission,
     themeConfig,
     showToast,
+    writeOffs,
   } = useApp();
+  const [writeOffTarget, setWriteOffTarget] = useState<string | null>(null);
   const latestVoucherByStudent = useMemo(() => buildLatestVoucherMap(vouchers), [vouchers]);
   const canTakePayment = (v: { id: string; studentId: string; month: string }) =>
     latestVoucherByStudent.get(v.studentId)?.id === v.id && !isMonthLocked(v.month);
@@ -134,20 +134,12 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
   const [copiedToast, setCopiedToast] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
-  const [collectModalVoucher, setCollectModalVoucher] = useState<FeeVoucher | null>(null);
-  const [collectAmount, setCollectAmount] = useState<number | string>('');
-  const [collectMode, setCollectMode] = useState<PaymentTransaction['paymentMode']>(DEFAULT_PAYMENT_MODE);
-  const [collectRef, setCollectRef] = useState('');
-  const [collectDate, setCollectDate] = useState(new Date().toISOString().split('T')[0]);
-  const [collectNotes, setCollectNotes] = useState('');
-  const [collectItems, setCollectItems] = useState<VoucherItem[]>([]);
+  const collect = useCollectPayment();
   const [activeTxnDetail, setActiveTxnDetail] = useState<PaymentTransaction | null>(null);
 
   useEscapeKey(() => {
     if (selectedVoucherForPrint) {
       setSelectedVoucherForPrint(null);
-    } else if (collectModalVoucher) {
-      setCollectModalVoucher(null);
     } else if (activeTxnDetail) {
       setActiveTxnDetail(null);
     } else if (isDropdownOpen) {
@@ -155,21 +147,8 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
     } else if (inModal && onClose) {
       onClose();
     }
-  }, !!(selectedVoucherForPrint || collectModalVoucher || activeTxnDetail || isDropdownOpen || (inModal && onClose)));
+  }, !!(selectedVoucherForPrint || activeTxnDetail || isDropdownOpen || (inModal && onClose)));
 
-  // Dynamic calculations for the collect modal
-  const collectDynamicNetDue = useMemo(() => {
-    if (collectItems.length > 0) {
-      const mult = getEffectiveMultiple(roundingEnabled, roundingMultiple, collectModalVoucher?.roundingMultiple);
-      return roundUpToMultiple(collectItems.reduce((sum, p) => sum + (Number(p.amount) || 0), 0), mult);
-    }
-    return collectModalVoucher ? collectModalVoucher.netDue : 0;
-  }, [collectItems, collectModalVoucher, roundingEnabled, roundingMultiple]);
-
-  const collectDynamicRemaining = useMemo(() => {
-    if (!collectModalVoucher) return 0;
-    return Math.max(0, collectDynamicNetDue - collectModalVoucher.amountPaid);
-  }, [collectDynamicNetDue, collectModalVoucher]);
 
   // Selected Student
   const currentStudent = students.find((s) => s.id === selectedStudentId);
@@ -220,6 +199,18 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       const txnsDeposit = vTxns.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
       const effectiveDeposit = vTxns.length > 0 ? txnsDeposit : (v.status === 'Carried' ? (v.amountPaid || 0) : 0);
 
+      // Every payment, oldest first, so a voucher paid in several goes is shown payment by payment.
+      const payments = [...vTxns]
+        .sort((a, b) => a.date.localeCompare(b.date) || String(a.txnNo).localeCompare(String(b.txnNo), undefined, { numeric: true }))
+        .map((t) => ({
+          id: t.id,
+          date: t.date,
+          txnNo: t.txnNo,
+          paymentMode: t.paymentMode as string,
+          referenceNo: t.referenceNo || '',
+          amount: Number(t.amount) || 0,
+        }));
+
       const balance = Math.max(0, v.netDue - effectiveDeposit);
       const isPaid = v.status === 'Paid' || (v.netDue > 0 && effectiveDeposit >= v.netDue);
       const isPartial = v.status === 'Partial' || (effectiveDeposit > 0 && effectiveDeposit < v.netDue);
@@ -244,6 +235,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
         balance,
         status: effectiveStatus,
         txns: vTxns,
+        payments,
         dueDate: v.dueDate,
       };
     });
@@ -301,7 +293,14 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
           item.voucherNo.toLowerCase().includes(q) ||
           item.txnNo.toLowerCase().includes(q) ||
           item.collectionDate.includes(q) ||
-          item.paymentMode.toLowerCase().includes(q)
+          item.paymentMode.toLowerCase().includes(q) ||
+          item.payments.some(
+            (p) =>
+              String(p.txnNo).toLowerCase().includes(q) ||
+              p.date.includes(q) ||
+              String(p.paymentMode).toLowerCase().includes(q) ||
+              p.referenceNo.toLowerCase().includes(q)
+          )
         );
       })
       .map((item, index) => ({
@@ -327,6 +326,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
     [studentVouchers, selectedStudentId]
   );
   const nonZeroDueMonthsCount = studentArrears.arrearsMonths.length;
+  const notYetDueMonthsCount = studentArrears.notYetDueMonths.length;
   const oldestOverdueMonth = studentArrears.oldestOpenMonth || null;
 
   // Availability of ledger records for action buttons
@@ -354,27 +354,36 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       `Deposit (${getCurrencyCode()})`,
       `Balance (${getCurrencyCode()})`,
       'Status',
+      `Payment Amount (${getCurrencyCode()})`,
     ];
 
-    const rows = ledgerEntries.map((e) => [
-      e.serialNo,
-      e.monthLabel,
-      e.voucherNo,
-      e.collectionDate,
-      e.txnNo,
-      e.paymentMode || '—',
-      e.total,
-      e.deposit,
-      e.balance,
-      e.status,
-    ]);
+    const rows = ledgerEntries.flatMap((e) => {
+      const multi = e.payments.length >= 2;
+      const main = [
+        e.serialNo,
+        e.monthLabel,
+        e.voucherNo,
+        multi ? 'Multiple' : e.collectionDate,
+        multi ? `${e.payments.length} payments` : e.txnNo,
+        multi ? 'Multiple' : e.paymentMode || '—',
+        e.total,
+        e.deposit,
+        e.balance,
+        e.status,
+        '',
+      ];
+      const subs = multi
+        ? e.payments.map((p, i) => [`${e.serialNo}.${i + 1}`, e.monthLabel, e.voucherNo, p.date, p.txnNo, p.paymentMode || '—', '', '', '', 'Payment', p.amount])
+        : [];
+      return [main, ...subs];
+    });
 
     const titleInfo = `FEE COLLECTIONS LEDGER - ${currentStudent.name} (Reg #: ${currentStudent.regNo}) - Class: ${currentClass?.name || 'N/A'}\nTotal Billed: ${formatCurrency(totalBilled)} | Total Deposited: ${formatCurrency(totalDeposited)} | Outstanding Balance: ${formatCurrency(totalBalance)}\n\n`;
 
     const textContent =
       titleInfo +
       [headers.join('\t'), ...rows.map((r) => r.join('\t'))].join('\n') +
-      `\n\tTOTAL\t\t\t\t\t${totalBilled}\t${totalDeposited}\t${totalBalance}\t`;
+      `\n\tTOTAL\t\t\t\t\t${totalBilled}\t${totalDeposited}\t${totalBalance}\t\t`;
 
     navigator.clipboard.writeText(textContent);
     setCopiedToast(true);
@@ -405,21 +414,44 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       `Deposit Paid (${getCurrencyCode()})`,
       `Remaining Balance (${getCurrencyCode()})`,
       'Status',
+      `Payment Amount (${getCurrencyCode()})`,
     ];
 
-    const rows = ledgerEntries.map((e) => [
-      e.serialNo,
-      `"${e.monthLabel}"`,
-      `"${e.voucherNo}"`,
-      `"${e.collectionDate}"`,
-      `"${e.txnNo}"`,
-      `"${e.paymentMode || ''}"`,
-      `"${e.referenceNo || ''}"`,
-      e.total,
-      e.deposit,
-      e.balance,
-      `"${e.status}"`,
-    ]);
+    const rows: (string | number)[][] = ledgerEntries.flatMap((e) => {
+      const multi = e.payments.length >= 2;
+      const main: (string | number)[] = [
+        e.serialNo,
+        `"${e.monthLabel}"`,
+        `"${e.voucherNo}"`,
+        `"${multi ? 'Multiple' : e.collectionDate}"`,
+        `"${multi ? `${e.payments.length} payments` : e.txnNo}"`,
+        `"${multi ? 'Multiple' : e.paymentMode || ''}"`,
+        `"${multi ? '' : e.referenceNo || ''}"`,
+        e.total,
+        e.deposit,
+        e.balance,
+        `"${e.status}"`,
+        '""',
+      ];
+      // One row per payment; the amount sits in its own column so the Deposit column still sums correctly.
+      const subs: (string | number)[][] = multi
+        ? e.payments.map((p, i) => [
+            `"${e.serialNo}.${i + 1}"`,
+            `"${e.monthLabel}"`,
+            `"${e.voucherNo}"`,
+            `"${p.date}"`,
+            `"${p.txnNo}"`,
+            `"${p.paymentMode || ''}"`,
+            `"${p.referenceNo || ''}"`,
+            '""',
+            '""',
+            '""',
+            '"Payment"',
+            p.amount,
+          ])
+        : [];
+      return [main, ...subs];
+    });
 
     // Add totals row
     rows.push([
@@ -433,6 +465,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       totalBilled,
       totalDeposited,
       totalBalance,
+      '""',
       '""',
     ]);
 
@@ -490,56 +523,8 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
   };
 
   // Direct Collection Handler
-  const handleOpenCollectModal = (voucher: FeeVoucher) => {
-    setCollectModalVoucher(voucher);
-    setCollectItems(voucher.particulars.map((p) => ({ ...p })));
-    const rem = Math.max(0, voucher.netDue - voucher.amountPaid);
-    setCollectAmount(rem > 0 ? rem : voucher.netDue);
-    setCollectMode(DEFAULT_PAYMENT_MODE);
-    setCollectRef('');
-    setCollectDate(new Date().toISOString().split('T')[0]);
-    setCollectNotes(`Direct student ledger collection for ${voucher.voucherNo}`);
-  };
-
-  const handleSaveLineItemsOnly = async () => {
-    if (!collectModalVoucher) return;
-    const res = await updateVoucherParticulars(collectModalVoucher.id, collectItems);
-    if (res.success) {
-      showToast('Voucher line items and totals updated successfully!', 'success');
-      if (res.voucher) {
-        setCollectModalVoucher(res.voucher);
-      }
-    } else {
-      showToast(res.error || 'Failed to update voucher particulars', 'error');
-    }
-  };
-
-  const handleSaveCollection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!collectModalVoucher || financialSaving) return;
-    const amt = typeof collectAmount === 'string' ? parseFloat(collectAmount) : collectAmount;
-    if (isNaN(amt) || amt <= 0) {
-      showToast('Please enter a valid collection deposit amount.', 'error');
-      return;
-    }
-
-    const res = await collectVoucherPayment(
-      collectModalVoucher.id,
-      amt,
-      collectMode,
-      collectRef || undefined,
-      collectNotes || undefined,
-      collectDate,
-      collectItems
-    );
-
-    if (res.success) {
-      showToast(`Deposit of ${formatCurrency(amt)} recorded successfully.`, 'success');
-      setCollectModalVoucher(null);
-    } else {
-      showToast(res.error || 'Failed to collect payment.', 'error');
-    }
-  };
+  const handleOpenCollectModal = (voucher: FeeVoucher) =>
+    collect.open(voucher, { notes: `Direct student ledger collection for ${voucher.voucherNo}` });
 
   return (
     <div className="space-y-6 print:space-y-4">
@@ -989,6 +974,8 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                     ? nonZeroDueMonthsCount >= 3
                       ? 'Arrears Streak'
                       : 'Pending'
+                    : notYetDueMonthsCount > 0
+                    ? 'Not Yet Due'
                     : 'All Settled'}
                 </span>
               </div>
@@ -1007,7 +994,9 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
               </div>
               <span className="text-[11px] text-slate-500 font-medium block mt-0.5 truncate">
                 {nonZeroDueMonthsCount > 0 && oldestOverdueMonth
-                  ? `Due since ${formatMonthName(oldestOverdueMonth)}`
+                  ? `Due since ${formatMonthName(oldestOverdueMonth)}${notYetDueMonthsCount > 0 ? ` (+${notYetDueMonthsCount} not yet due)` : ''}`
+                  : notYetDueMonthsCount > 0
+                  ? 'Balance not yet past due date'
                   : 'Zero outstanding due cycles'}
               </span>
             </div>
@@ -1168,8 +1157,10 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {ledgerEntries.length > 0 ? (
                     ledgerEntries.map((entry) => {
+                      const multi = entry.payments.length >= 2;
                       return (
-                        <tr key={entry.voucher.id} className="hover:bg-slate-50/80 transition">
+                        <React.Fragment key={entry.voucher.id}>
+                        <tr className="hover:bg-slate-50/80 transition">
                           {/* Serial # */}
                           <td className="p-3 text-center font-bold text-slate-400">
                             {entry.serialNo}
@@ -1190,7 +1181,9 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
                           {/* Collection Date */}
                           <td className="p-3 font-medium text-slate-700">
-                            {entry.collectionDate !== '—' ? (
+                            {multi ? (
+                              <span className="text-slate-500 italic">{entry.payments.length} payments</span>
+                            ) : entry.collectionDate !== '—' ? (
                               <span className="font-semibold text-slate-900">
                                 {entry.collectionDate}
                               </span>
@@ -1201,7 +1194,9 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
                           {/* Receipt / Txn # */}
                           <td className="p-3">
-                            {entry.txnNo !== '—' ? (
+                            {multi ? (
+                              <span className="text-slate-400 text-[11px]">See payments below</span>
+                            ) : entry.txnNo !== '—' ? (
                               <div>
                                 <span className="font-mono font-bold text-slate-800 block text-[11px]">
                                   {entry.txnNo}
@@ -1257,7 +1252,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                                   : 'bg-rose-100 text-rose-800'
                               }`}
                             >
-                              {entry.status}
+                              {entry.voucher.writeOffId && entry.status === 'Carried' ? 'Written off' : entry.status}
                             </span>
                           </td>
 
@@ -1294,6 +1289,33 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                             </div>
                           </td>
                         </tr>
+                        {multi &&
+                          entry.payments.map((pay, i) => (
+                            <tr key={pay.id} className="bg-slate-50/70 text-[11px]">
+                              <td className="py-1.5 px-3 text-center text-slate-300"></td>
+                              <td className="py-1.5 px-3 text-slate-400 text-right" colSpan={2}>
+                                Payment {i + 1} of {entry.payments.length}
+                              </td>
+                              <td className="py-1.5 px-3 font-semibold text-slate-700">{pay.date}</td>
+                              <td className="py-1.5 px-3">
+                                <span className="font-mono font-bold text-slate-800 mr-1.5">{pay.txnNo}</span>
+                                {pay.paymentMode && (
+                                  <span className="inline-block text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 rounded">
+                                    {paymentModeText(pay.paymentMode as any)}
+                                  </span>
+                                )}
+                                {pay.referenceNo && (
+                                  <span className="ml-1.5 text-[10px] text-slate-500">Ref: {pay.referenceNo}</span>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-3" />
+                              <td className="py-1.5 px-3 text-right font-semibold text-emerald-700">
+                                {formatCurrency(pay.amount)}
+                              </td>
+                              <td className="py-1.5 px-3" colSpan={3} />
+                            </tr>
+                          ))}
+                        </React.Fragment>
                       );
                     })
                   ) : (
@@ -1330,6 +1352,40 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Write-offs for this student */}
+          {currentStudent && (() => {
+            const mine = writeOffs.filter((w) => w.studentId === currentStudent.id);
+            const owing = getStudentArrears(studentVouchers as any, currentStudent.id).outstanding;
+            if (mine.length === 0 && !(owing > 0 && hasPermission('fees.writeoff'))) return null;
+            return (
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3 print:break-inside-avoid">
+                <div className="flex items-center justify-between gap-3">
+                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Write-offs ({mine.length})</h4>
+                  {owing > 0 && hasPermission('fees.writeoff') && (
+                    <button
+                      onClick={() => setWriteOffTarget(currentStudent.id)}
+                      className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] cursor-pointer print:hidden"
+                    >
+                      Write Off Outstanding ({formatCurrency(owing)})
+                    </button>
+                  )}
+                </div>
+                {mine.map((w) => (
+                  <div key={w.id} className={`text-xs border border-slate-100 rounded-lg p-2.5 ${w.reversedAt ? 'text-slate-400' : 'text-slate-700'}`}>
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <span className="font-mono font-bold">{w.writeOffNo}</span>
+                      <span>{w.date}</span>
+                      <span className="font-bold">{formatCurrency(w.amount)}{w.reversedAt ? ' (reversed)' : ''}</span>
+                    </div>
+                    <div className="mt-1">Reason: {w.reason}{w.createdByName ? ` — ${w.createdByName}` : ''}</div>
+                    {w.reversedAt && <div className="mt-0.5">Reversed {w.reversedAt.slice(0, 10)}: {w.reversalReason}</div>}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+          <WriteOffModal studentId={writeOffTarget} onClose={() => setWriteOffTarget(null)} />
 
           {/* Dedicated Printable Signatures Footer */}
           <div className="hidden print:flex justify-between items-end mt-12 pt-8 text-xs text-slate-700 break-inside-avoid">
@@ -1451,305 +1507,8 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
         />
       )}
 
-      {/* Direct Deposit Collection Modal */}
-      {collectModalVoucher && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:hidden">
-          <div className="bg-white rounded-2xl max-w-4xl w-full p-3 sm:p-5 shadow-2xl space-y-3 my-auto animate-in fade-in duration-200 border border-slate-200/80 max-h-[calc(100vh-1.5rem)] sm:max-h-[calc(100vh-2.5rem)] flex flex-col overflow-hidden">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2.5 shrink-0">
-              <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-                <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 shrink-0">
-                  <Wallet className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">Record Fee Collection Deposit</h3>
-                    <span className="font-mono font-bold text-[11px] sm:text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">
-                      {collectModalVoucher.voucherNo}
-                    </span>
-                    <span
-                      className={`text-[9px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider ${
-                        collectModalVoucher.status === 'Paid'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : collectModalVoucher.status === 'Partial'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-rose-100 text-rose-800'
-                      }`}
-                    >
-                      {collectModalVoucher.status}
-                    </span>
-                  </div>
-                  <p className="text-[10px] sm:text-[11px] text-slate-500 truncate hidden xs:block">
-                    Record fee deposit against voucher &bull; {formatMonthName(collectModalVoucher.month)}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCollectModalVoucher(null)}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer shrink-0"
-                aria-label="Close modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Student & Balance Ribbon in Header */}
-            <div className="bg-slate-50/90 rounded-xl p-2.5 sm:px-3 sm:py-2 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 shrink-0">
-              {/* Student Info */}
-              <div className="flex items-center gap-2.5 min-w-0">
-                <StudentAvatar
-                  photoUrl={currentStudent?.photoUrl}
-                  name={currentStudent?.name || 'Student'}
-                  size="sm"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
-                      {currentStudent?.name || 'Unknown Student'}
-                    </h4>
-                  </div>
-                  <p className="text-[10px] sm:text-[11px] text-slate-500 font-mono flex items-center gap-1 sm:gap-1.5 flex-wrap">
-                    <span className="font-semibold">{collectModalVoucher.voucherNo}</span>
-                    {currentStudent?.regNo && (
-                      <>
-                        <span>&bull;</span>
-                        <span>Reg: {currentStudent.regNo}</span>
-                      </>
-                    )}
-                    <span>&bull;</span>
-                    <span>{formatMonthName(collectModalVoucher.month)}</span>
-                  </p>
-                </div>
-              </div>
-
-              {/* 3 Metric Pills */}
-              <div className="grid grid-cols-3 gap-1 sm:gap-1.5 font-mono text-center shrink-0">
-                <div className="bg-white px-1.5 sm:px-2 py-1 rounded-md border border-slate-200 min-w-0">
-                  <div className="text-[8px] sm:text-[9px] text-slate-500 font-sans font-medium">Original Due</div>
-                  <div className="font-bold text-slate-800 text-[10px] sm:text-xs truncate">
-                    {formatCurrency(collectModalVoucher.netDue)}
-                  </div>
-                </div>
-                <div className="bg-white px-1.5 sm:px-2 py-1 rounded-md border border-slate-200 min-w-0">
-                  <div className="text-[8px] sm:text-[9px] text-slate-500 font-sans font-medium">Already Paid</div>
-                  <div className="font-bold text-emerald-700 text-[10px] sm:text-xs truncate">
-                    {formatCurrency(collectModalVoucher.amountPaid)}
-                  </div>
-                </div>
-                <div className="bg-emerald-50 px-1.5 sm:px-2 py-1 rounded-md border border-emerald-200 min-w-0">
-                  <div className="text-[8px] sm:text-[9px] text-emerald-800 font-sans font-bold">
-                    {collectModalVoucher.amountPaid >= collectDynamicNetDue ? 'Settlement' : 'Remaining'}
-                  </div>
-                  <div className="font-black text-emerald-800 text-[10px] sm:text-xs truncate">
-                    {collectModalVoucher.amountPaid >= collectDynamicNetDue
-                      ? `Fully Paid ${
-                          collectModalVoucher.amountPaid > collectDynamicNetDue
-                            ? `(+${formatCurrency(collectModalVoucher.amountPaid - collectDynamicNetDue)} Adv)`
-                            : ''
-                        }`
-                      : formatCurrency(collectDynamicRemaining)}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Main Content Grid: Left & Right Panes */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-3.5 items-stretch overflow-y-auto flex-1 min-h-0 pr-0.5">
-              {/* Left Pane: Particulars Editor */}
-              <div className="lg:col-span-6 flex flex-col min-h-[220px] lg:h-full lg:min-h-0">
-                <VoucherParticularsEditor
-                  compact={true}
-                  items={collectItems}
-                  onChange={(updated) => {
-                    setCollectItems(updated);
-                    const mult = getEffectiveMultiple(roundingEnabled, roundingMultiple, collectModalVoucher?.roundingMultiple);
-                    const newNet = Math.max(0, roundUpToMultiple(updated.reduce((s, p) => s + (Number(p.amount) || 0), 0), mult));
-                    const newRem = Math.max(0, newNet - (collectModalVoucher.amountPaid || 0));
-                    if (Number(collectAmount) === collectDynamicRemaining && newRem >= 0) {
-                      setCollectAmount(newRem);
-                    }
-                  }}
-                  originalItems={collectModalVoucher.particulars}
-                  onResetToOriginal={() => {
-                    setCollectItems(collectModalVoucher.particulars.map((p) => ({ ...p })));
-                    const rem = Math.max(0, collectModalVoucher.netDue - collectModalVoucher.amountPaid);
-                    setCollectAmount(rem > 0 ? rem : collectModalVoucher.netDue);
-                  }}
-                  onSaveLineItems={handleSaveLineItemsOnly}
-                  amountPaid={collectModalVoucher.amountPaid}
-                  studentId={collectModalVoucher.studentId}
-                />
-              </div>
-
-              {/* Right Pane: Collection Form */}
-              <div className="lg:col-span-6 flex flex-col min-h-[260px] lg:h-full lg:min-h-0 w-full">
-                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs flex flex-col w-full h-full">
-                  {/* Header Bar */}
-                  <div className="bg-slate-50 border-b border-slate-200 px-2.5 py-1.5 sm:px-3 sm:py-2 flex items-center justify-between shrink-0">
-                    <div className="flex items-center gap-2">
-                      <Wallet className="w-3.5 h-3.5 text-emerald-600" />
-                      <span className="font-bold text-xs text-slate-800">Deposit & Payment Details</span>
-                    </div>
-                    <span className="text-[10px] font-medium text-slate-500 font-mono">
-                      {formatMonthName(collectModalVoucher.month)}
-                    </span>
-                  </div>
-
-                  {/* Form Content */}
-                  <form onSubmit={handleSaveCollection} className="flex flex-col justify-between flex-1 min-h-0 text-xs">
-                    <div className="p-3 sm:p-3.5 overflow-y-auto flex-1 space-y-2.5 bg-slate-50/40">
-                      {/* Amount Section */}
-                      <div>
-                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                          <label className="font-bold text-slate-700 text-[11px] block">
-                            Deposit Amount to Collect ({getCurrencyCode()}) *
-                          </label>
-                          {collectDynamicRemaining > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => setCollectAmount(collectDynamicRemaining)}
-                              className="text-[10px] sm:text-[11px] text-teal-600 hover:text-teal-800 font-bold hover:underline cursor-pointer"
-                            >
-                              Auto-fill Remaining ({formatCurrency(collectDynamicRemaining)})
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setCollectAmount(collectDynamicNetDue)}
-                              className="text-[10px] sm:text-[11px] text-emerald-700 hover:text-emerald-900 font-bold hover:underline cursor-pointer"
-                            >
-                              Fill Voucher Fee ({formatCurrency(collectDynamicNetDue)})
-                            </button>
-                          )}
-                        </div>
-                        <div className="relative">
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400 text-xs">{getCurrencyCode()}</span>
-                          <NumericInput
-
-                            required
-                            min={1}
-                            value={collectAmount}
-                            onWheel={(e) => (e.target as HTMLElement).blur()}
-                            onChange={(e) => setCollectAmount(e.target.value)}
-                            className="w-full h-[38px] pl-12 pr-3 bg-white border border-slate-200 rounded-lg font-bold text-sm text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-                            placeholder="Enter Amount"
-                          />
-                        </div>
-
-                        {/* Quick suggestion chips */}
-                        <div className="flex flex-wrap gap-1 mt-1.5">
-                          {collectDynamicRemaining > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => setCollectAmount(collectDynamicRemaining)}
-                              className="px-2 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 rounded-md text-[10px] font-bold transition cursor-pointer"
-                            >
-                              Full Balance: {formatCurrency(collectDynamicRemaining)}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setCollectAmount(collectDynamicNetDue)}
-                              className="px-2 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 rounded-md text-[10px] font-bold transition cursor-pointer"
-                            >
-                              Fill Fee: {formatCurrency(collectDynamicNetDue)}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setCollectAmount(collectDynamicNetDue)}
-                            className="px-2 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-md text-[10px] font-semibold transition cursor-pointer"
-                          >
-                            Net Due: {formatCurrency(collectDynamicNetDue)}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Payment Mode & Date */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label className="font-bold text-slate-700 block mb-1 text-[11px]">Payment Mode *</label>
-                          <select
-                            value={collectMode}
-                            onChange={(e) =>
-                              setCollectMode(e.target.value as PaymentTransaction['paymentMode'])
-                            }
-                            className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg font-semibold text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-                          >
-                            <option value="SchoolCashier">School Cashier</option>
-                            <option value="BankDeposit">Bank Deposit</option>
-                            <option value="OnlineTransfer">Online Transfer</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="font-bold text-slate-700 block mb-1 text-[11px]">Collection Date *</label>
-                          <DatePicker
-                            value={collectDate}
-                            required
-                            themeColor={themeConfig?.color || 'teal'}
-                            onChange={(newDate) => setCollectDate(newDate)}
-                            idPrefix="ledger-collect-date"
-                            placeholder="Select Collection Date"
-                            className="w-full"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Compacted Bank Ref & Notes */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label className="font-bold text-slate-700 block mb-1 text-[11px]">
-                            Bank Ref / Slip #
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="e.g. TR-98231"
-                            value={collectRef}
-                            onChange={(e) => setCollectRef(e.target.value)}
-                            className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="font-bold text-slate-700 block mb-1 text-[11px]">Notes (Optional)</label>
-                          <input
-                            type="text"
-                            placeholder="Additional remarks..."
-                            value={collectNotes}
-                            onChange={(e) => setCollectNotes(e.target.value)}
-                            className="w-full h-[38px] px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Modal Footer Controls */}
-                    <div className="bg-slate-50 border-t border-slate-200 p-2.5 sm:px-3 sm:py-2.5 flex items-center justify-end gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setCollectModalVoucher(null)}
-                        className="px-3.5 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer text-xs font-semibold transition"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={!collectAmount || Number(collectAmount) <= 0 || financialSaving}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs transition cursor-pointer text-xs disabled:opacity-40 flex items-center gap-1.5"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Confirm Deposit ({collectAmount ? formatCurrency(Number(collectAmount)) : formatCurrency(0)})</span>
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Direct Deposit Collection Modal (shared with Collections, Vouchers and Defaulters) */}
+      {collect.isOpen && <CollectPaymentModal collect={collect} themeColor={themeConfig?.color} />}
     </div>
   );
 };

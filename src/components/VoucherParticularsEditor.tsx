@@ -1,3 +1,4 @@
+import { FLEX_LABEL_MAX_LENGTH, hasBlankFlexLabel } from '../utils/voucherTheme';
 import React, { useMemo, useState } from 'react';
 import { VoucherItem, ParticularKind } from '../types';
 import { RotateCcw, Tag, Save } from 'lucide-react';
@@ -119,7 +120,8 @@ function sanitizeLabel(rawLabel: string, fallbackLabel: string): string {
   if (!trimmed || /^flex[1-4]$/i.test(trimmed) || /ffffff/i.test(trimmed)) {
     return fallbackLabel;
   }
-  return trimmed;
+  // Keep the text as typed: a trailing space is part of typing "Some Text" and is trimmed when the field loses focus.
+  return rawLabel;
 }
 
 export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> = ({
@@ -138,6 +140,10 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
   const canEdit =
     !readOnly &&
     (hasPermission('fees.collect') || hasPermission('fees.edit'));
+
+  // Flex heads the operator has emptied on purpose: a blank stays blank while typing (it is not refilled with the
+  // default name); Save / Confirm are disabled until every flex head has a name again.
+  const [blankedKinds, setBlankedKinds] = useState<Set<string>>(() => new Set());
 
   // Get active templates (sorted) with 6-tier waterfall overrides
   const resolvedRoster = useMemo(() => {
@@ -181,7 +187,9 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
       if (matched) {
         amount = Number(matched.amount) || 0;
         const cleaned = sanitizeLabel(matched.label, rDef.templateLabel);
-        if (cleaned) {
+        if (rDef.isFlex && blankedKinds.has(rDef.kind) && !(matched.label || '').trim()) {
+          label = matched.label || '';
+        } else if (cleaned) {
           label = cleaned;
         }
       }
@@ -205,7 +213,7 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
     });
 
     return list;
-  }, [items, resolvedRoster]);
+  }, [items, resolvedRoster, blankedKinds]);
 
   // Totals calculations
   const grossTotal = reconciledItems
@@ -263,6 +271,14 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
     // Only Flex1-4 heads are editable
     const isFlex = STANDARD_ROSTER_DEFS.find((d) => d.kind === kind)?.isFlex ?? false;
     if (!canEdit || !isFlex) return;
+    setBlankedKinds((prev) => {
+      const isBlank = !newLabel.trim();
+      if (isBlank === prev.has(kind)) return prev;
+      const next = new Set(prev);
+      if (isBlank) next.add(kind);
+      else next.delete(kind);
+      return next;
+    });
 
     const updatedList = reconciledItems.map((item) => {
       if (item.kind === kind) {
@@ -272,6 +288,8 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
     });
     onChange(updatedList);
   };
+
+  const blankFlexLabel = hasBlankFlexLabel(reconciledItems);
 
   // Determine if current amounts differ from original voucher items
   const hasModifications = useMemo(() => {
@@ -299,14 +317,14 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
           {onSaveLineItems && (
             <button
               type="button"
-              disabled={!hasModifications}
+              disabled={!hasModifications || blankFlexLabel}
               onClick={onSaveLineItems}
               className={`ml-1 text-[11px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1 transition ${
-                hasModifications
+                hasModifications && !blankFlexLabel
                   ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-2xs cursor-pointer'
                   : 'bg-slate-200/80 text-slate-400 cursor-not-allowed'
               }`}
-              title={hasModifications ? "Save modified line items to voucher" : "No modifications to save"}
+              title={blankFlexLabel ? 'Enter a name for every fee head first' : hasModifications ? "Save modified line items to voucher" : "No modifications to save"}
             >
               <Save className="w-3 h-3" />
               Save Line Items
@@ -329,6 +347,12 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
           </button>
         )}
       </div>
+
+      {blankFlexLabel && (
+        <div className="px-3 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border-b border-rose-200">
+          Every fee head needs a name before you can save or collect.
+        </div>
+      )}
 
       {/* Clean Compact Rows (No edit/lock icons, no category pills) */}
       <div className="divide-y divide-slate-100 overflow-y-auto flex-1 min-h-0">
@@ -370,9 +394,15 @@ export const VoucherParticularsEditor: React.FC<VoucherParticularsEditorProps> =
                     type="text"
                     value={item.label}
                     onChange={(e) => handleLabelChange(item.kind, e.target.value)}
+                    onBlur={(e) => {
+                      const t = e.target.value.trim();
+                      if (t !== e.target.value) handleLabelChange(item.kind, t);
+                    }}
                     placeholder={spec?.defaultLabel || 'Fee Head'}
+                    maxLength={FLEX_LABEL_MAX_LENGTH}
                     title="Click to rename this fee head"
-                    className={`w-full bg-transparent border border-transparent hover:border-b-slate-300 focus:bg-white focus:border-teal-500 rounded text-slate-700 font-semibold placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-1 focus:ring-teal-500 transition ${
+                    aria-invalid={!item.label.trim()}
+                    className={`w-full bg-transparent border ${!item.label.trim() ? 'border-rose-400 bg-rose-50' : 'border-transparent'} hover:border-b-slate-300 focus:bg-white focus:border-teal-500 rounded text-slate-700 font-semibold placeholder:text-slate-400 placeholder:font-normal focus:outline-none focus:ring-1 focus:ring-teal-500 transition ${
                       compact ? 'px-1 py-0.5 text-[11px] h-6' : 'px-1 py-0.5 text-xs'
                     }`}
                   />

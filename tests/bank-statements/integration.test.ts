@@ -164,6 +164,16 @@ test('full flow: suggest → assign → preview → apply through the real fee e
   const col = (await deps.pool.query(`SELECT * FROM collections WHERE id = $1 AND institution_id = $2`, [res.collectionId, I1])).rows[0];
   assert.equal(Number(col.total_amount), 18000);
   assert.equal(col.transaction_count, 2);
+  assert.equal(col.source, 'bank', 'a bank-posted receipt is tagged so the ledger shows "Bank Statement"');
+  const listed = (await dbService.listCollections(I1, {})).collections.find((c: any) => c.id === res.collectionId);
+  assert.equal(listed.source, 'bank');
+  // Receipts posted before the tag existed are relabelled by the backfill; others are left alone.
+  await deps.pool.query(`UPDATE collections SET source = NULL WHERE id = $1`, [res.collectionId]);
+  await deps.pool.query(`INSERT INTO collections (id, institution_id, collection_no, date, total_amount, transaction_count, is_bulk_import) VALUES ('col-plain-csv', $1, 'COL-PLAIN', '2026-09-01', 1, 1, true)`, [I1]);
+  await schema.backfillCollectionSource(deps.pool);
+  const tagged = (await deps.pool.query(`SELECT id, source FROM collections WHERE institution_id = $1 AND id IN ($2, 'col-plain-csv') ORDER BY id`, [I1, res.collectionId])).rows;
+  assert.deepEqual(tagged.map((r: any) => r.source), [res.collectionId < 'col-plain-csv' ? 'bank' : null, res.collectionId < 'col-plain-csv' ? null : 'bank']);
+  await deps.pool.query(`DELETE FROM collections WHERE id = 'col-plain-csv' AND institution_id = $1`, [I1]);
   const pay = (await deps.pool.query(`SELECT mode, ref FROM (SELECT payment_mode AS mode, reference_no AS ref FROM transactions WHERE collection_id = $1 ORDER BY reference_no) x`, [res.collectionId])).rows;
   assert.deepEqual(pay, [{ mode: 'OnlineTransfer', ref: 'FT100' }, { mode: 'OnlineTransfer', ref: 'FT101' }]);
 
@@ -236,6 +246,37 @@ test('a reversed collection can be reopened and applied again; a live one cannot
   assert.equal(re.status, 'assigned');
   assert.equal(re.studentId, 'sRe');
   assert.equal((await svc.applyAssigned(deps, I1, actor, u.id)).appliedCount, 1);
+});
+
+test('reversing a payment returns its bank credit to Unallocated (student cleared); other credits are untouched; it can be allocated again', T, async () => {
+  const u = await up(csv(['15/09/2026,AUTO RETURN ONE,FT601,,"2,000.00","1.00"', '15/09/2026,AUTO RETURN TWO,FT602,,"1,500.00","1.00"']), '2026-09', 'autoreturn.csv');
+  const rows = await svc.listTransactions(deps.pool, I1, u.id);
+  const one = rows.find((r: any) => r.credit === 2000 || r.amount === 2000) || rows[0];
+  const two = rows.find((r: any) => r.id !== one.id)!;
+  await deps.pool.query(`INSERT INTO students (id, institution_id, name, reg_no, class_id, status) VALUES ('sAr1',$1,'Auto One','AR1',$2,'Active'),('sAr2',$1,'Auto Two','AR2',$2,'Active') ON CONFLICT DO NOTHING`, [I1, `${I1}-c`]);
+  await deps.pool.query(`INSERT INTO vouchers (id, institution_id, voucher_no, student_id, month, net_due, amount_paid, status) VALUES ('v-sAr1',$1,'FE-ar1','sAr1','2026-09',2000,0,'Issued'),('v-sAr2',$1,'FE-ar2','sAr2','2026-09',1500,0,'Issued') ON CONFLICT DO NOTHING`, [I1]);
+  await svc.assignStudent(deps, I1, actor, one.id, 'sAr1');
+  await svc.assignStudent(deps, I1, actor, two.id, 'sAr2');
+  const applied = await svc.applyAssigned(deps, I1, actor, u.id);
+  const q = async (id: string) => (await deps.pool.query(`SELECT status, student_id, collection_id, payment_txn_id, voucher_id FROM bank_statement_transactions WHERE id=$1`, [id])).rows[0];
+  const before = await q(one.id);
+  assert.equal(before.status, 'applied');
+  const colOne = before.collection_id;
+  // Both credits were posted in one collection; removing only one payment returns only that credit.
+  const n = await svc.returnCreditsOfRemovedPayments(deps.pool, I1, actor, { transactionIds: [before.payment_txn_id] });
+  assert.equal(n, 1);
+  const after = await q(one.id);
+  assert.equal(after.status, 'pending');
+  assert.equal(after.student_id, null);
+  assert.equal(after.collection_id, null);
+  assert.equal(after.payment_txn_id, null);
+  assert.equal((await q(two.id)).status, 'applied');
+  assert.equal(await svc.returnCreditsOfRemovedPayments(deps.pool, I1, actor, { transactionIds: [before.payment_txn_id] }), 0);
+  assert.equal(await svc.returnCreditsOfRemovedPayments(deps.pool, I1, actor, { collectionIds: [colOne] }), 1);
+  assert.equal(await svc.returnCreditsOfRemovedPayments(deps.pool, I1, actor, {}), 0);
+  const ev = await deps.pool.query(`SELECT detail FROM bank_statement_events WHERE txn_id=$1 AND action='reopen'`, [one.id]);
+  assert.equal(ev.rows[0].detail.automatic, true);
+  void applied;
 });
 
 test('ignore / unassign / unignore transitions and the audit trail', T, async () => {
@@ -646,4 +687,146 @@ test('preview totals count late fines, advance credit and partial payments', T, 
   assert.equal(pv.totals.partialCount, 1);
   assert.equal(pv.totals.duesTotal, 1400);
   await svc.deleteUpload(deps, I1, u.id);
+});
+
+test('a scanned voucher QR resolves to the student, following the voucher validity rules', T, async () => {
+  const pool = deps.pool;
+  const addStudent = (id: string, inst = I1) =>
+    pool.query(`INSERT INTO students (id, institution_id, name, reg_no, father_name, class_id, status) VALUES ($1,$2,$3,$4,'F',$5,'Active')`, [id, inst, `Scan ${id}`, `SC-${id}`, `${inst}-c`]);
+  const addVoucher = (id: string, studentId: string, no: string, month: string, status: string, net = 4000, paid = 0, inst = I1) =>
+    pool.query(`INSERT INTO vouchers (id, institution_id, voucher_no, student_id, month, net_due, amount_paid, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, inst, no, studentId, month, net, paid, status]);
+  for (const s of ['sc1', 'sc2', 'sc3', 'sc4', 'sc5', 'sc6']) await addStudent(s);
+  await addStudent('scX', I2);
+  await addVoucher('vsc1', 'sc1', 'SCAN-1', '2026-09', 'Issued');
+  await addVoucher('vsc2', 'sc2', 'SCAN-2', '2026-09', 'Reversed');
+  await addVoucher('vsc3', 'sc3', 'SCAN-3', '2026-09', 'Carried');
+  await addVoucher('vsc4', 'sc4', 'SCAN-4a', '2026-09', 'Issued');
+  await addVoucher('vsc4b', 'sc4', 'SCAN-4b', '2026-10', 'Issued');
+  await addVoucher('vsc5', 'sc5', 'SCAN-5', '2026-08', 'Issued');
+  await addVoucher('vsc6', 'sc6', 'SCAN-6', '2026-09', 'Paid', 4000, 4000);
+  await addVoucher('vscX', 'scX', 'SCAN-X', '2026-09', 'Issued', 4000, 0, I2);
+
+  const u = await up(csv(['25/09/2026,CASH DEPOSIT SCAN TEST,FT900,,"4,000.00","5.00"', '26/09/2026,CASH DEPOSIT SCAN TWO,FT901,,"4,000.00","6.00"']), '2026-09', 'scan.csv');
+  const [t1, t2] = await svc.listTransactions(deps.pool, I1, u.id);
+  const scan = (code: string, tx = t1.id) => svc.scanLookupForTransaction(deps, I1, tx, code);
+
+  const ok = await scan('  scan-1 \r\n');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.suggestion.studentId, 'sc1');
+  assert.equal(ok.suggestion.voucher.voucherNo, 'SCAN-1');
+  assert.equal(ok.suggestion.suggestedDues, 4000);
+
+  const why = async (code: string) => (await scan(code)).reason as string;
+  assert.match(await why(''), /Empty/);
+  assert.match(await why('NOPE'), /No voucher/);
+  assert.match(await why('SCAN-X'), /No voucher/); // another school's voucher is invisible
+  assert.match(await why('SCAN-2'), /reversed/);
+  assert.match(await why('SCAN-3'), /carried forward/);
+  assert.match(await why('SCAN-4a'), /latest voucher/);
+  assert.match(await why('SCAN-5'), /2026-08 voucher, but this statement is for 2026-09/);
+
+  // An already-paid voucher is allowed (duplicate payment) and says so.
+  const paid = await scan('SCAN-6');
+  assert.equal(paid.ok, true);
+  assert.match(paid.suggestion.reasons.join(' '), /already paid/);
+
+  // A student assigned to another credit stays selectable but is flagged.
+  await svc.assignStudent(deps, I1, actor, t1.id, 'sc1');
+  const dup = await scan('SCAN-1', t2.id);
+  assert.equal(dup.ok, true);
+  assert.equal(dup.suggestion.assignedInUpload, true);
+});
+
+test('a credit matched by scanning a voucher QR keeps that note through assign, unassign and apply', T, async () => {
+  const pool = deps.pool;
+  await pool.query(`INSERT INTO students (id, institution_id, name, reg_no, father_name, class_id, status) VALUES ('qm1',$1,'Scan QM','SC-qm1','F',$2,'Active')`, [I1, `${I1}-c`]);
+  await pool.query(`INSERT INTO vouchers (id, institution_id, voucher_no, student_id, month, net_due, amount_paid, status) VALUES ('vqm1',$1,'QM-1','qm1','2026-09',4000,0,'Issued')`, [I1]);
+  const u = await up(csv(['27/09/2026,CASH DEPOSIT QM,FT950,,"4,000.00","5.00"']), '2026-09', 'qm.csv');
+  const [t] = await svc.listTransactions(deps.pool, I1, u.id);
+
+  // A scan that is not this student's voucher is refused outright.
+  await assert.rejects(() => svc.assignStudent(deps, I1, actor, t.id, 'qm1', undefined, 'OTHER-9'), /does not belong/);
+
+  const a = await svc.assignStudent(deps, I1, actor, t.id, 'qm1', undefined, ' qm-1 ');
+  assert.equal(a.matchedVia, 'qr');
+  assert.equal(a.matchedVoucherNo, 'QM-1');
+  const prev = await svc.previewApply(deps.pool, I1, u.id, [t.id]);
+  assert.equal(prev.rows[0].matchedVia, 'qr');
+
+  await svc.unassignStudent(deps, I1, actor, t.id);
+  const b = await svc.assignStudent(deps, I1, actor, t.id, 'qm1');
+  assert.equal(b.matchedVia, null); // a manual assignment carries no QR note
+  assert.equal(b.matchedVoucherNo, null);
+  const c = await svc.assignStudent(deps, I1, actor, t.id, 'qm1', undefined, 'QM-1');
+  assert.equal(c.matchedVia, 'qr');
+  await svc.unassignStudent(deps, I1, actor, t.id);
+  assert.equal((await svc.listTransactions(deps.pool, I1, u.id))[0].matchedVia, null);
+});
+
+test('cashier deposits: a credit is linked to one collection date of SchoolCashier payments, exactly', T, async () => {
+  const pool = deps.pool;
+  const cd = await import('../../server/bank-statements/cashier-deposits');
+  const mkStudent = async (id: string, net: number) => {
+    await pool.query(`INSERT INTO students (id, institution_id, name, reg_no, father_name, class_id, status) VALUES ($1,$2,$3,$4,'F',$5,'Active')`, [id, I1, `Cash ${id}`, `CD-${id}`, `${I1}-c`]);
+    await pool.query(`INSERT INTO vouchers (id, institution_id, voucher_no, student_id, month, net_due, amount_paid, status) VALUES ($1,$2,$3,$4,'2026-09',$5,0,'Issued')`, [`v-${id}`, I1, `CD-V-${id}`, id, net]);
+  };
+  await mkStudent('cd1', 3000); await mkStudent('cd2', 2000); await mkStudent('cd3', 4500);
+  const cash = (id: string, amount: number, date: string) => ({ voucherId: `v-${id}`, amount, paymentMode: 'SchoolCashier', date });
+  await core.receivePayments(I1, { payments: [cash('cd1', 3000, '2026-09-27'), cash('cd2', 2000, '2026-09-27')], date: '2026-09-27' });
+  await core.receivePayments(I1, { payments: [cash('cd3', 4500, '2026-09-28')], date: '2026-09-28' });
+
+  const u = await up(csv([
+    '29/09/2026,CASH DEPOSIT SCHOOL,FT801,,"5,000.00","1.00"',
+    '29/09/2026,CASH DEPOSIT SCHOOL,FT802,,"4,500.00","2.00"',
+    '29/09/2026,CASH DEPOSIT SCHOOL,FT803,,"777.00","3.00"',
+  ]), '2026-09', 'cashier.csv');
+  const [a, b, c] = await svc.listTransactions(deps.pool, I1, u.id);
+  const before = await cd.undepositedCashierCash(pool, I1);
+
+  const ca = await cd.depositCandidates(pool, I1, a.id);
+  assert.equal(ca[0].date, '2026-09-27');
+  assert.equal(ca[0].exact, true);
+  assert.equal(ca[0].total, 5000);
+  assert.equal(ca[0].count, 2);
+  assert.equal(ca.find((g: any) => g.date === '2026-09-28').exact, false);
+  assert.equal((await cd.depositCandidates(pool, I1, c.id)).some((g: any) => g.exact), false);
+
+  // Exact only, one date at a time.
+  await assert.rejects(() => cd.confirmCashierDeposit(deps, I1, actor, a.id, '2026-09-28'), (e: any) => e.httpStatus === 409 && /must be equal/.test(e.message));
+  await assert.rejects(() => cd.confirmCashierDeposit(deps, I1, actor, a.id, '2026-09-30'), (e: any) => e.httpStatus === 409);
+  await assert.rejects(() => cd.confirmCashierDeposit(deps, I1, actor, a.id, 'nope'), (e: any) => e.httpStatus === 400);
+
+  const done = await cd.confirmCashierDeposit(deps, I1, actor, a.id, '2026-09-27');
+  assert.equal(done.status, 'deposit');
+  assert.deepEqual(done.deposit, { date: '2026-09-27', count: 2, total: 5000, broken: false });
+  assert.equal((await cd.undepositedCashierCash(pool, I1)).total, before.total - 5000);
+  assert.equal((await svc.getUpload(pool, I1, u.id)).counts.deposit, 1);
+  assert.equal((await svc.listTransactions(deps.pool, I1, u.id)).some((t: any) => t.id === a.id), false, 'a deposit leaves the open list');
+  assert.equal((await svc.listTransactions(deps.pool, I1, u.id, { status: 'deposit' })).length, 1);
+
+  // Linked payments are taken: the same date offers nothing for another credit, and the credit cannot be reassigned.
+  assert.equal((await cd.depositCandidates(pool, I1, b.id)).some((g: any) => g.date === '2026-09-27'), false);
+  await assert.rejects(() => svc.assignStudent(deps, I1, actor, a.id, 'cd1'), (e: any) => e.httpStatus === 409);
+  await assert.rejects(() => cd.confirmCashierDeposit(deps, I1, actor, a.id, '2026-09-27'), (e: any) => e.httpStatus === 409);
+
+  // An earlier "exempt" credit converts, keeping its note.
+  await svc.ignoreTransaction(deps, I1, actor, b.id, 'cashier deposit of 28 Sep');
+  const conv = await cd.confirmCashierDeposit(deps, I1, actor, b.id, '2026-09-28');
+  assert.equal(conv.status, 'deposit');
+  assert.equal(conv.ignoreReason, 'cashier deposit of 28 Sep');
+  assert.equal((await cd.undepositedCashierCash(pool, I1)).total, before.total - 9500);
+
+  // Undo frees the payments again.
+  const undone = await cd.undoCashierDeposit(deps, I1, actor, a.id);
+  assert.equal(undone.status, 'pending');
+  assert.equal(undone.deposit, null);
+  assert.equal((await cd.undepositedCashierCash(pool, I1)).total, before.total - 4500);
+  await assert.rejects(() => cd.undoCashierDeposit(deps, I1, actor, a.id), (e: any) => e.httpStatus === 409);
+
+  // A linked payment that disappears (collection reversed) flags the deposit instead of hiding it.
+  const redo = await cd.confirmCashierDeposit(deps, I1, actor, a.id, '2026-09-27');
+  assert.equal(redo.deposit.broken, false);
+  await pool.query(`DELETE FROM transactions WHERE institution_id = $1 AND voucher_id = 'v-cd1'`, [I1]);
+  const flagged = (await svc.listTransactions(deps.pool, I1, u.id, { status: 'deposit' })).find((t: any) => t.id === a.id);
+  assert.equal(flagged.deposit.broken, true);
 });

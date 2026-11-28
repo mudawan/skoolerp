@@ -344,8 +344,8 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
                 <div className="mt-2 p-2 grid gap-x-1.5 gap-y-0.5" style={{ background: T.fill, border: rule, gridTemplateColumns: 'max-content minmax(0, 1fr)' }}>
                   {VOUCHER_STUDENT_ROWS.map((row) => (
                     <React.Fragment key={row.key}>
-                      <span style={{ color: T.muted }}>{row.heading}</span>
-                      <span className="font-bold truncate">{studentValues[row.key]}</span>
+                      <span style={{ color: T.muted, fontSize: F.title }}>{row.heading}</span>
+                      <span className="font-bold truncate" style={{ fontSize: F.title }}>{studentValues[row.key]}</span>
                     </React.Fragment>
                   ))}
                 </div>
@@ -359,7 +359,7 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
                 {/* Itemized particulars */}
                 <div className="mt-2" style={{ border: rule }}>
                   <table data-no-resize className="w-full text-left" style={{ fontSize: F.body }}>
-                    <thead style={{ background: T.fill, borderBottom: rule }}>
+                    <thead style={{ borderBottom: rule }}>
                       <tr>
                         <th className="p-1 font-bold">Particulars</th>
                         <th className="p-1 text-right font-bold">Amount ({getCurrencyCode()})</th>
@@ -368,14 +368,14 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
                     <tbody>
                       {itemsToRender.map((item, pIdx) => (
                         <tr key={pIdx} style={{ borderBottom: `1px solid ${T.itemRule}` }}>
-                          <td className="p-1">{item.label}</td>
-                          <td className="p-1 text-right">{formatLineItemAmount(item.amount)}</td>
+                          <td className="p-1 w-full max-w-0 truncate" title={item.label}>{item.label}</td>
+                          <td className="p-1 text-right whitespace-nowrap">{formatLineItemAmount(item.amount)}</td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
                       <tr className="font-bold" style={{ background: T.fill }}>
-                        <td className="p-1">NET DUE AMOUNT:</td>
+                        <td className="p-1" style={{ fontSize: F.title }}>NET DUE AMOUNT:</td>
                         <td className="p-1 text-right" style={{ fontSize: F.title }}>
                           {formatCurrency(voucher.netDue)}
                         </td>

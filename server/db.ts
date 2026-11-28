@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import pg from 'pg';
 import { PAYMENT_MODES, isPaymentMode } from '../src/utils/paymentMode';
+import { exportBackup, restoreBackup, isInstitutionBackup } from './backup';
 
 export interface DbInstitution {
   id: string;
@@ -171,6 +172,8 @@ export interface VoucherRecord {
   voucherType?: string;
   carryForwardMonth?: string;
   carriedLateFine?: number;
+  /** Set while the voucher's balance is written off (see voucher_write_offs). */
+  writeOffId?: string;
   notes?: string;
   createdDate?: string;
 }
@@ -212,6 +215,8 @@ export interface VoucherTxWrites {
     transactionCount: number;
     notes?: string;
     isBulkImport?: boolean;
+    /** Where the receipt came from when that is not a plain collection ('bank' = posted from a bank statement). */
+    source?: 'bank';
   }>;
   /** Collection totals to update in place (e.g. after removing some of its transactions). */
   collectionUpdates?: Record<string, { totalAmount: number; transactionCount: number }>;
@@ -224,6 +229,12 @@ export interface VoucherTxWrites {
    * the payment. A throw here rolls the whole transaction back.
    */
   afterWrites?: (client: any) => Promise<void>;
+  /**
+   * Voucher ids whose own month may be locked and still be updated. Used only by write-offs: closing (or
+   * re-opening) the old open vouchers of a student changes their status/tag, never their amounts, and must
+   * work however old they are. The month the write-off itself is made in is still checked.
+   */
+  lockedMonthExemptVoucherIds?: string[];
 }
 
 /**
@@ -972,6 +983,24 @@ class DatabaseService {
           CONSTRAINT fk_templates_class FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
         );
 
+        -- The discount comes from the student profile and is saved in each voucher, never from a template:
+        -- no student/class Discount rows, and the global "Discount in Fee" row only supplies the label (amount 0).
+        DELETE FROM fee_templates WHERE kind = 'Discount' AND (student_id IS NOT NULL OR class_id IS NOT NULL);
+        UPDATE fee_templates SET default_amount = 0 WHERE kind = 'Discount' AND default_amount <> 0;
+        -- A student-level template holds only the four flex heads and Fine (from the CSV upload).
+        DELETE FROM fee_templates WHERE student_id IS NOT NULL AND kind NOT IN ('Flex1','Flex2','Flex3','Flex4','Fine');
+        DO $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_fee_templates_student_kinds') THEN
+            ALTER TABLE fee_templates ADD CONSTRAINT chk_fee_templates_student_kinds
+              CHECK (student_id IS NULL OR kind IN ('Flex1','Flex2','Flex3','Flex4','Fine'));
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_fee_templates_discount_from_profile') THEN
+            ALTER TABLE fee_templates ADD CONSTRAINT chk_fee_templates_discount_from_profile
+              CHECK (kind <> 'Discount' OR (student_id IS NULL AND class_id IS NULL AND default_amount = 0));
+          END IF;
+        END $$;
+
         CREATE TABLE IF NOT EXISTS vouchers (
           id VARCHAR(64) PRIMARY KEY,
           institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
@@ -1000,6 +1029,96 @@ class DatabaseService {
           CONSTRAINT fk_vouchers_student FOREIGN KEY (student_id) REFERENCES students(id)
         );
 
+        ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS write_off_id VARCHAR(64);
+
+        CREATE TABLE IF NOT EXISTS voucher_write_offs (
+          id VARCHAR(64) PRIMARY KEY,
+          institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
+          write_off_no VARCHAR(64) NOT NULL,
+          student_id VARCHAR(64) NOT NULL,
+          month VARCHAR(16) NOT NULL,
+          date VARCHAR(16) NOT NULL,
+          amount NUMERIC NOT NULL,
+          reason TEXT NOT NULL,
+          sources JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_by VARCHAR(64),
+          created_by_name VARCHAR(255),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          reversed_at TIMESTAMPTZ,
+          reversed_by VARCHAR(64),
+          reversed_by_name VARCHAR(255),
+          reversal_reason TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_write_offs_no ON voucher_write_offs(institution_id, write_off_no);
+        CREATE INDEX IF NOT EXISTS idx_write_offs_student ON voucher_write_offs(institution_id, student_id);
+
+        CREATE TABLE IF NOT EXISTS attendance_records (
+          id VARCHAR(64) PRIMARY KEY,
+          institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
+          student_id VARCHAR(64) NOT NULL,
+          class_id VARCHAR(64),
+          date VARCHAR(10) NOT NULL,
+          status VARCHAR(16) NOT NULL,
+          remark TEXT,
+          marked_by VARCHAR(64),
+          marked_by_name VARCHAR(255),
+          marked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_by_name VARCHAR(255),
+          updated_at TIMESTAMPTZ
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_student_date ON attendance_records(institution_id, student_id, date);
+        CREATE INDEX IF NOT EXISTS idx_attendance_class_date ON attendance_records(institution_id, class_id, date);
+
+        CREATE TABLE IF NOT EXISTS attendance_days (
+          institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
+          class_id VARCHAR(64) NOT NULL,
+          date VARCHAR(10) NOT NULL,
+          taken_by VARCHAR(64),
+          taken_by_name VARCHAR(255),
+          taken_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (institution_id, class_id, date)
+        );
+
+        CREATE TABLE IF NOT EXISTS attendance_holidays (
+          institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
+          date VARCHAR(10) NOT NULL,
+          name VARCHAR(255) NOT NULL DEFAULT 'Holiday',
+          created_by_name VARCHAR(255),
+          PRIMARY KEY (institution_id, date)
+        );
+        ALTER TABLE attendance_holidays ADD COLUMN IF NOT EXISTS type VARCHAR(16) NOT NULL DEFAULT 'School';
+
+        -- A normally closed day (for example a Saturday) on which the school does open.
+        CREATE TABLE IF NOT EXISTS attendance_working_days (
+          institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
+          date VARCHAR(10) NOT NULL,
+          name VARCHAR(255) NOT NULL DEFAULT 'Working day',
+          created_by_name VARCHAR(255),
+          PRIMARY KEY (institution_id, date)
+        );
+
+        -- Weekly off days (0 = Sunday ... 6 = Saturday). No row means Sunday only.
+        CREATE TABLE IF NOT EXISTS attendance_settings (
+          institution_id VARCHAR(64) PRIMARY KEY REFERENCES institutions(id) ON DELETE CASCADE,
+          off_days JSONB NOT NULL DEFAULT '[0]'::jsonb,
+          updated_by_name VARCHAR(255),
+          updated_at TIMESTAMPTZ DEFAULT NOW()
+        );
+
+        -- The day the school starts counting attendance in the app (nothing before it is marked or counted).
+        ALTER TABLE attendance_settings ADD COLUMN IF NOT EXISTS start_date VARCHAR(10);
+        -- A student's own start (a later joiner). Empty = the admission date applies.
+        ALTER TABLE students ADD COLUMN IF NOT EXISTS attendance_start_date VARCHAR(10);
+
+        -- Months closed for attendance. Separate from locked_months, which closes the fee books.
+        CREATE TABLE IF NOT EXISTS attendance_locked_months (
+          institution_id VARCHAR(64) NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
+          month VARCHAR(7) NOT NULL,
+          locked_by_name VARCHAR(255),
+          locked_at TIMESTAMPTZ DEFAULT NOW(),
+          PRIMARY KEY (institution_id, month)
+        );
+
         CREATE TABLE IF NOT EXISTS voucher_particulars (
           id VARCHAR(64) PRIMARY KEY,
           voucher_id VARCHAR(64) NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
@@ -1018,8 +1137,10 @@ class DatabaseService {
           transaction_count INTEGER NOT NULL DEFAULT 0,
           notes TEXT,
           is_bulk_import BOOLEAN NOT NULL DEFAULT FALSE,
+          source VARCHAR(16),
           created_at TIMESTAMPTZ DEFAULT NOW()
         );
+        ALTER TABLE collections ADD COLUMN IF NOT EXISTS source VARCHAR(16);
 
         CREATE TABLE IF NOT EXISTS transactions (
           id VARCHAR(64) PRIMARY KEY,
@@ -2623,6 +2744,7 @@ class DatabaseService {
       status: row.status,
       voucherType: row.voucher_type || undefined,
       carryForwardMonth: row.carry_forward_month || undefined,
+      writeOffId: row.write_off_id || undefined,
       carriedLateFine:
         row.carried_late_fine !== null && row.carried_late_fine !== undefined ? Number(row.carried_late_fine) : undefined,
       notes: row.notes || undefined,
@@ -2658,12 +2780,15 @@ class DatabaseService {
       num(a.amountPaid) !== num(b.amountPaid) ||
       a.status !== b.status ||
       (a.carryForwardMonth || '') !== (b.carryForwardMonth || '') ||
+      (a.writeOffId || '') !== (b.writeOffId || '') ||
       num(a.carriedLateFine) !== num(b.carriedLateFine) ||
       (a.notes || '') !== (b.notes || '') ||
       JSON.stringify((a.particulars || []).map((p: any) => [p.kind, p.label, num(p.amount)])) !==
         JSON.stringify((b.particulars || []).map((p: any) => [p.kind, p.label, num(p.amount)]));
 
+    const exempt = new Set(writes.lockedMonthExemptVoucherIds || []);
     for (const [id, v] of Object.entries(writes.voucherUpserts || {})) {
+      if (exempt.has(id)) continue;
       const prev = existing.get(id);
       if (!prev) {
         touched.add((v as any).month);
@@ -2720,7 +2845,9 @@ class DatabaseService {
       // Generation: every voucher of the given months (duplicate check) plus any listed ids.
       | { months: string[]; voucherIds?: string[] }
       // Carry-forward: the listed vouchers plus those students' vouchers from the earliest listed voucher's month on.
-      | { voucherIds: string[]; includeStudentTail: true },
+      | { voucherIds: string[]; includeStudentTail: true }
+      // Write-off: every voucher of the listed students.
+      | { studentIds: string[] },
     mutator: (
       lockedVouchers: Map<string, VoucherRecord>,
       helpers: {
@@ -2759,6 +2886,15 @@ class DatabaseService {
           const res = await client.query(
             `SELECT * FROM vouchers WHERE institution_id = $1 AND (month = ANY($2) OR id = ANY($3)) ORDER BY id FOR UPDATE`,
             [tenantId, months, lockScope.voucherIds || []]
+          );
+          voucherRows = res.rows;
+        } else if ('studentIds' in lockScope) {
+          for (const sid of Array.from(new Set(lockScope.studentIds)).sort()) {
+            await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${tenantId}:student-vouchers:${sid}`]);
+          }
+          const res = await client.query(
+            `SELECT * FROM vouchers WHERE institution_id = $1 AND student_id = ANY($2) ORDER BY id FOR UPDATE`,
+            [tenantId, lockScope.studentIds]
           );
           voucherRows = res.rows;
         } else if ('includeStudentTail' in lockScope) {
@@ -2860,13 +2996,13 @@ class DatabaseService {
           await client.query(
             `INSERT INTO vouchers (id, institution_id, voucher_no, student_id, month, class_id, issue_date, due_date,
                gross_total, discount_total, prev_balance, late_fee_rate, rounding_multiple, net_due, amount_paid,
-               status, voucher_type, carry_forward_month, carried_late_fine, notes, created_date, created_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+               status, voucher_type, carry_forward_month, carried_late_fine, notes, created_date, created_at, updated_at, write_off_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
              ON CONFLICT (id) DO UPDATE SET
                voucher_no=$3, student_id=$4, month=$5, class_id=$6, issue_date=$7, due_date=$8,
                gross_total=$9, discount_total=$10, prev_balance=$11, late_fee_rate=$12, rounding_multiple=$13,
                net_due=$14, amount_paid=$15, status=$16, voucher_type=$17, carry_forward_month=$18,
-               carried_late_fine=$19, notes=$20, created_date=$21, updated_at=$23`,
+               carried_late_fine=$19, notes=$20, created_date=$21, updated_at=$23, write_off_id=$24`,
             [
               id,
               tenantId,
@@ -2891,6 +3027,7 @@ class DatabaseService {
               v.createdDate || null,
               now,
               now,
+              v.writeOffId || null,
             ]
           );
           await client.query(`DELETE FROM voucher_particulars WHERE voucher_id = $1`, [id]);
@@ -2932,9 +3069,9 @@ class DatabaseService {
 
         for (const c of writes.newCollections || []) {
           await client.query(
-            `INSERT INTO collections (id, institution_id, collection_no, date, total_amount, transaction_count, notes, is_bulk_import, created_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-            [c.id, tenantId, c.collectionNo, c.date, c.totalAmount, c.transactionCount, c.notes || null, !!c.isBulkImport, now]
+            `INSERT INTO collections (id, institution_id, collection_no, date, total_amount, transaction_count, notes, is_bulk_import, source, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [c.id, tenantId, c.collectionNo, c.date, c.totalAmount, c.transactionCount, c.notes || null, !!c.isBulkImport, c.source || null, now]
           );
         }
 
@@ -3127,6 +3264,36 @@ class DatabaseService {
        WHERE institution_id = $1 AND id <> $2 AND is_default = TRUE`,
       [tenantId, keepId]
     );
+  }
+
+  /** Families (of the given ids) that still have students, with how many each has. */
+  public async familiesWithMembers(institutionId: string, familyIds: string[]): Promise<Array<{ id: string; familyNo: string; headName: string; members: number }>> {
+    await this.init();
+    const tenantId = requireTenantId(institutionId);
+    if (!(this.engine === 'postgres' && this.pgPool) || familyIds.length === 0) return [];
+    const res = await this.pgPool.query(
+      `SELECT f.id, f.family_no, f.head_name, COUNT(s.id)::int AS members
+       FROM families f JOIN students s ON s.family_id = f.id AND s.institution_id = f.institution_id
+       WHERE f.institution_id = $1 AND f.id = ANY($2::varchar[])
+       GROUP BY f.id, f.family_no, f.head_name`,
+      [tenantId, familyIds]
+    );
+    return res.rows.map((r: any) => ({ id: r.id, familyNo: r.family_no, headName: r.head_name, members: r.members }));
+  }
+
+  /** The family whose father National ID matches (ignoring dashes, spaces and case), if any. */
+  public async findFamilyByNationalId(institutionId: string, nationalId: string): Promise<{ id: string } | null> {
+    await this.init();
+    const tenantId = requireTenantId(institutionId);
+    const norm = String(nationalId || '').replace(/[^0-9a-zA-Z]/g, '').toLowerCase();
+    if (!norm || !(this.engine === 'postgres' && this.pgPool)) return null;
+    const res = await this.pgPool.query(
+      `SELECT id FROM families
+       WHERE institution_id = $1 AND lower(regexp_replace(COALESCE(father_national_id, ''), '[^0-9a-zA-Z]', '', 'g')) = $2
+       ORDER BY created_at LIMIT 1`,
+      [tenantId, norm]
+    );
+    return res.rows[0] ? { id: res.rows[0].id } : null;
   }
 
   private newEntityId(table: string): string {
@@ -3371,6 +3538,7 @@ class DatabaseService {
       name: row.name,
       admissionDate: row.admission_date || undefined,
       firstBillingMonth: row.first_billing_month || undefined,
+      attendanceStartDate: row.attendance_start_date || undefined,
       classId: row.class_id || '',
       monthlyDiscount: Number(row.monthly_discount) || 0,
       mobileNumber: row.mobile_number || undefined,
@@ -3554,6 +3722,7 @@ class DatabaseService {
       'name',
       'admission_date',
       'first_billing_month',
+      'attendance_start_date',
       'class_id',
       'monthly_discount',
       'mobile_number',
@@ -3585,6 +3754,7 @@ class DatabaseService {
       obj.name,
       obj.admissionDate || null,
       obj.firstBillingMonth || null,
+      obj.attendanceStartDate || null,
       obj.classId || null,
       Number(obj.monthlyDiscount) || 0,
       obj.mobileNumber || null,
@@ -3638,6 +3808,7 @@ class DatabaseService {
       name: { column: 'name', type: 'string' },
       admissionDate: { column: 'admission_date', type: 'string' },
       firstBillingMonth: { column: 'first_billing_month', type: 'string' },
+      attendanceStartDate: { column: 'attendance_start_date', type: 'string', nullIfEmpty: true },
       classId: { column: 'class_id', type: 'string', nullIfEmpty: true },
       monthlyDiscount: { column: 'monthly_discount', type: 'number' },
       mobileNumber: { column: 'mobile_number', type: 'string' },
@@ -4122,6 +4293,7 @@ class DatabaseService {
       transactionCount: Number(row.transaction_count) || 0,
       notes: row.notes || undefined,
       isBulkImport: !!row.is_bulk_import,
+      source: row.source || undefined,
     };
   }
 
@@ -4598,6 +4770,65 @@ class DatabaseService {
 
   // --- Locked Months ---
 
+  public writeOffRowToRecord(r: any) {
+    return {
+      id: r.id,
+      writeOffNo: r.write_off_no,
+      studentId: r.student_id,
+      month: r.month,
+      date: r.date,
+      amount: Number(r.amount) || 0,
+      reason: r.reason,
+      sources: Array.isArray(r.sources) ? r.sources : [],
+      createdBy: r.created_by || undefined,
+      createdByName: r.created_by_name || undefined,
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : undefined,
+      reversedAt: r.reversed_at ? new Date(r.reversed_at).toISOString() : undefined,
+      reversedBy: r.reversed_by || undefined,
+      reversedByName: r.reversed_by_name || undefined,
+      reversalReason: r.reversal_reason || undefined,
+    };
+  }
+
+  /** Plain read access for the attendance module (PostgreSQL only; rows are always filtered by institution). */
+  public async attendanceQuery(sql: string, params: any[]): Promise<any[]> {
+    await this.init();
+    if (!(this.engine === 'postgres' && this.pgPool)) throw new Error('Attendance needs the PostgreSQL database.');
+    return (await this.pgPool.query(sql, params)).rows;
+  }
+
+  /** Runs fn in one transaction (atomic save of a whole class sheet). */
+  public async attendanceTransaction<T>(fn: (client: any) => Promise<T>): Promise<T> {
+    await this.init();
+    if (!(this.engine === 'postgres' && this.pgPool)) throw new Error('Attendance needs the PostgreSQL database.');
+    const client = await this.pgPool.connect();
+    try {
+      await client.query('BEGIN');
+      const out = await fn(client);
+      await client.query('COMMIT');
+      return out;
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {}
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Every write-off of the institution, newest first (the register is small: one row per write-off). */
+  public async listWriteOffs(institutionId: string) {
+    await this.init();
+    const tenantId = requireTenantId(institutionId);
+    if (!(this.engine === 'postgres' && this.pgPool)) return [];
+    const res = await this.pgPool.query(
+      `SELECT * FROM voucher_write_offs WHERE institution_id = $1 ORDER BY created_at DESC, id DESC`,
+      [tenantId]
+    );
+    return res.rows.map((r: any) => this.writeOffRowToRecord(r));
+  }
+
   public async listLockedMonths(institutionId: string): Promise<string[]> {
     await this.init();
     const tenantId = requireTenantId(institutionId);
@@ -4785,7 +5016,19 @@ class DatabaseService {
 
   // --- Backup export / restore ---
 
+  /**
+   * Everything the institution owns, as one consistent snapshot (see server/backup.ts).
+   * Every table with an institution_id is included automatically, with all columns.
+   */
   public async exportInstitutionBackup(institutionId: string): Promise<Record<string, any>> {
+    await this.init();
+    const tenantId = requireTenantId(institutionId);
+    if (!(this.engine === 'postgres' && this.pgPool)) throw new Error('No database engine available.');
+    return exportBackup(this.pgPool, tenantId) as unknown as Record<string, any>;
+  }
+
+  /** The original, hand-listed export. Kept only so old backup files stay understood; not used for new backups. */
+  private async exportLegacyInstitutionBackup(institutionId: string): Promise<Record<string, any>> {
     const tenantId = requireTenantId(institutionId);
     const institution = await this.getInstitutionById(tenantId);
     const [classes, families, buses, stops, transportAssignments, feeTemplates, bankAccounts] = await Promise.all([
@@ -4843,9 +5086,28 @@ class DatabaseService {
    * been replaced — the response reports exactly which step failed so nothing
    * fails silently.
    */
-  public async restoreInstitutionBackup(institutionId: string, backup: any): Promise<{ success: boolean; error?: string }> {
+  public async restoreInstitutionBackup(
+    institutionId: string,
+    backup: any
+  ): Promise<{ success: boolean; error?: string; restored?: Record<string, number>; ignoredTables?: string[] }> {
     const tenantId = requireTenantId(institutionId);
     await this.init();
+    if (isInstitutionBackup(backup)) {
+      // Current format: the whole institution in one all-or-nothing transaction.
+      if (!(this.engine === 'postgres' && this.pgPool)) return { success: false, error: 'No database engine available.' };
+      try {
+        const out = await restoreBackup(this.pgPool, tenantId, backup);
+        this.incrementRevision(tenantId);
+        return { success: true, ...out };
+      } catch (err: any) {
+        console.error(`[DB] Backup restore failed for tenant ${tenantId}; nothing was changed:`, err);
+        return { success: false, error: `${err?.message || 'Backup restore failed'}. Nothing was changed.` };
+      }
+    }
+    return this.restoreLegacyBackup(tenantId, backup);
+  }
+
+  private async restoreLegacyBackup(tenantId: string, backup: any): Promise<{ success: boolean; error?: string }> {
 
     try {
       // Wipe existing tenant rows across every entity table.
@@ -4920,9 +5182,9 @@ class DatabaseService {
       for (const c of backup.collections || []) {
         if (this.engine === 'postgres' && this.pgPool) {
           await this.pgPool.query(
-            `INSERT INTO collections (id, institution_id, collection_no, date, total_amount, transaction_count, notes, is_bulk_import, created_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-            [c.id, tenantId, c.collectionNo, c.date, c.totalAmount, c.transactionCount, c.notes || null, !!c.isBulkImport, new Date().toISOString()]
+            `INSERT INTO collections (id, institution_id, collection_no, date, total_amount, transaction_count, notes, is_bulk_import, source, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [c.id, tenantId, c.collectionNo, c.date, c.totalAmount, c.transactionCount, c.notes || null, !!c.isBulkImport, c.source || null, new Date().toISOString()]
           );
         }
       }

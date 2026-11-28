@@ -14,6 +14,12 @@ import {
   Bus,
   Calendar,
   CalendarCheck,
+  ClipboardCheck,
+  ListChecks,
+  Table,
+  UserX,
+  TrendingUp,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -161,6 +167,19 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           label: 'Transport Routes',
           icon: Bus,
         },
+      ],
+    },
+    {
+      id: 'attendance_ops',
+      label: 'Attendance',
+      items: [
+        { id: 'attendance', label: 'Take Attendance', icon: ClipboardCheck },
+        { id: 'attendanceDay', label: 'Day Overview', icon: ListChecks },
+        { id: 'attendanceRegister', label: 'Attendance Register', icon: Table },
+        { id: 'attendanceAbsentees', label: 'Frequent Absentees', icon: UserX },
+        { id: 'attendanceTrends', label: 'Trends', icon: TrendingUp },
+        { id: 'attendanceStatement', label: 'Student Statement', icon: FileText },
+        { id: 'attendanceCalendar', label: 'Attendance Calendar', icon: CalendarDays },
       ],
     },
     {
@@ -392,11 +411,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
               id="btn-collapse-sidebar"
               onClick={() => setIsSidebarCollapsed(true)}
               title="Collapse Sidebar"
-              className={`hidden md:flex items-center justify-center w-7 h-7 rounded-lg transition cursor-pointer shrink-0 ${
-                isLight ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-100' : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              className={`hidden md:flex items-center justify-center w-8 h-8 rounded-lg border shadow-xs transition cursor-pointer shrink-0 ${
+                isLight ? 'bg-white border-slate-300 text-slate-700 hover:text-teal-700 hover:border-teal-500 hover:bg-teal-50' : 'bg-slate-800 border-slate-600 text-slate-100 hover:text-teal-300 hover:border-teal-400'
               }`}
             >
-              <ChevronLeft className="w-4 h-4 text-slate-400" />
+              <ChevronLeft className="w-5 h-5" strokeWidth={2.75} />
             </button>
           )}
 
@@ -413,7 +432,7 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
                   : 'bg-slate-800 border-slate-600 text-slate-200 hover:text-teal-400 hover:border-teal-400 hover:scale-110 shadow-black/60'
               }`}
             >
-              <ChevronRight className="w-4 h-4 text-teal-400" />
+              <ChevronRight className="w-5 h-5" strokeWidth={2.75} />
             </button>
           )}
         </div>
