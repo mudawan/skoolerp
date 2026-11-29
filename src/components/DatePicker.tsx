@@ -13,7 +13,7 @@ export interface DatePickerProps {
   maxYear?: number;
   themeColor?: string;
   className?: string;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'field';
   idPrefix?: string;
   placeholder?: string;
   required?: boolean;
@@ -426,7 +426,7 @@ export const DatePicker: React.FC<DatePickerProps> = ({
             : undefined
         }
         className={`w-full flex items-center justify-between bg-white border border-slate-200 rounded-lg text-xs font-semibold transition hover:border-slate-300 ${
-          size === 'sm' ? 'px-2.5 py-1.5' : 'px-2.5 h-[38px]'
+          size === 'sm' ? 'px-2.5 py-1.5' : size === 'field' ? 'px-2.5 h-[34px]' : 'px-2.5 h-[38px]'
         } ${
           disabled ? 'opacity-50 cursor-not-allowed bg-slate-50' : 'text-slate-800'
         }`}

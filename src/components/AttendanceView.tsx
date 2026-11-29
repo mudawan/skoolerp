@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarOff, CalendarDays, Search, X, Check, ClipboardCheck, Copy, FileText, Download, Loader2, Trash2, Filter, Plus } from 'lucide-react';
+import { CalendarOff, CalendarDays, Search, X, Check, ClipboardCheck, Copy, FileText, Download, Loader2, Trash2, Filter, Plus, Lock, Unlock } from 'lucide-react';
 import { DatePicker } from './DatePicker';
 import { MonthPicker } from './MonthPicker';
 import { ConfirmModal } from './ConfirmModal';
@@ -846,173 +846,523 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
         </div>
       )}
 
-      {tab === 'calendar' && (
-        <div className="space-y-6">
-          <div className={panel}>
-            <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800">Attendance start date</div>
-            <div className="p-4 flex flex-wrap items-center gap-3">
-              <div className="w-40 shrink-0">
-                <DatePicker value={startDraft} onChange={(v) => { setStartTouched(true); setStartDraft(v || ''); }} themeColor={themeKey} allowClear size="sm" placeholder="Select date" />
-              </div>
-              <button
-                className={primaryBtn}
-                style={primaryStyle}
-                disabled={!canManage}
-                onClick={() => runCal(async () => { await attendanceApi.setStartDate(startDraft || null); setStartTouched(false); }, startDraft ? 'Attendance start date saved.' : 'Attendance start date cleared.')}
-              >
-                <Check className="w-4 h-4" /> Save
-              </button>
-              {calData?.startDate && chip('bg-emerald-50 text-emerald-700 border-emerald-200', `Counting from ${calData.startDate}`)}
-            </div>
-            <p className="px-4 pb-3 text-[11px] text-slate-500">
-              The day the school starts using attendance in the app. Earlier dates cannot be marked and are not counted anywhere. A student who joined later starts on their own date
-              (set in the student's profile; when none is set, the admission date applies).
-            </p>
-          </div>
+      {tab === 'calendar' && (() => {
+        const isCalMonthLocked = locks.some((l) => l.month === calMonth);
+        const daysInCalMonth = monthDays(calMonth);
+        const monthStats = daysInCalMonth.reduce(
+          (acc, d) => {
+            const k = calKind.kind(d);
+            if (k === 'holiday') acc.holiday += 1;
+            else if (k === 'weekly-off') acc.off += 1;
+            else if (k === 'special-working') {
+              acc.working += 1;
+              acc.special += 1;
+            } else {
+              acc.working += 1;
+            }
+            return acc;
+          },
+          { working: 0, holiday: 0, off: 0, special: 0 }
+        );
 
-          <div className={`${panel.replace('overflow-hidden', '')} relative z-20`}>
-            <div className="h-1.5 w-full rounded-t-2xl" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800">Attendance month lock</div>
-            <div className={bar}>
-              <MonthPicker value={calMonth} onChange={setCalMonth} themeColor={themeKey} variant="input" idPrefix="attendance-lock-month" />
-              {locks.some((l) => l.month === calMonth)
-                ? (
-                  <>
-                    {chip('bg-rose-50 text-rose-700 border-rose-200', `${calMonth} is locked`)}
-                    <button className={btn} disabled={!canManage} onClick={() => runCal(() => attendanceApi.unlockMonth(calMonth), `Attendance of ${calMonth} reopened.`)}>Unlock {calMonth}</button>
-                  </>
-                )
-                : (
-                  <>
-                    {chip('bg-emerald-50 text-emerald-700 border-emerald-200', `${calMonth} is open`)}
-                    <button className={btn} disabled={!canManage} onClick={() => runCal(() => attendanceApi.lockMonth(calMonth), `Attendance of ${calMonth} locked.`)}>Lock {calMonth}</button>
-                  </>
-                )}
-            </div>
-            <div className="px-4 pb-3 text-[11px] text-slate-500">
-              Once a month is locked, only people with the manage-attendance permission can change its attendance. This is separate from locking the fee books.
-              {locks.length > 0 && <> Locked now: {locks.map((l) => l.month).join(', ')}.</>}
-            </div>
-          </div>
+        const calCard = 'bg-white rounded-2xl border border-slate-200 shadow-xs';
+        const calSectionHead = 'flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3';
+        const calField = 'h-[34px] px-3 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-900 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition';
+        const calPrimaryBtn = 'h-[34px] px-4 rounded-lg text-xs font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:brightness-95 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calSecondaryBtn = 'h-[34px] px-4 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calDangerBtn = 'h-[34px] px-4 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-xs font-semibold text-rose-600 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calLockBtn = 'h-[34px] px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calUnlockBtn = 'h-[34px] px-4 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calPill = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold tabular-nums';
 
-          <div className={panel}>
-            <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800">Weekly off days</div>
-            <div className="p-4 flex flex-wrap items-center gap-3">
-              {WEEKDAY_NAMES.map((n, i) => (
-                <label key={n} className={`${fieldWrap} cursor-pointer`}>
-                  <input type="checkbox" checked={offDraft.includes(i)} onChange={(e) => { setOffTouched(true); setOffDraft((cur) => (e.target.checked ? [...cur, i] : cur.filter((x) => x !== i))); }} />
-                  <span className="font-bold text-slate-800">{n}</span>
-                </label>
-              ))}
-              <button className={primaryBtn} style={primaryStyle} onClick={() => runCal(async () => { await attendanceApi.setOffDays(offDraft); setOffTouched(false); }, 'Weekly off days saved.')}>
-                <Check className="w-4 h-4" /> Save
-              </button>
-            </div>
-            <p className="px-4 pb-3 text-[11px] text-slate-500">Closed on these days: attendance cannot be taken and they are not counted. A special working day can reopen any of them.</p>
-          </div>
-
-          <div className={panel}>
-            <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
-            <div className={bar}>
-              <MonthPicker value={calMonth} onChange={setCalMonth} themeColor={themeKey} variant="input" idPrefix="attendance-cal-month" />
-              {chip('bg-white text-slate-700 border-slate-200', 'Working')}
-              {chip('bg-slate-100 text-slate-500 border-slate-200', 'Weekly off')}
-              {chip('bg-amber-50 text-amber-700 border-amber-200', 'Holiday')}
-              {chip('bg-sky-50 text-sky-700 border-sky-200', 'Special working day')}
-            </div>
-            {notice && <div className="px-4 py-2 text-xs font-semibold text-emerald-700 border-b border-slate-200/80">{notice}</div>}
-            <div className="p-4 grid grid-cols-7 gap-1.5">
-              {WEEKDAY_NAMES.map((n) => <div key={n} className="text-center text-[11px] font-bold text-slate-500 uppercase">{n.slice(0, 3)}</div>)}
-              {Array.from({ length: weekdayOf(`${calMonth}-01`) }, (_, i) => <div key={`b${i}`} />)}
-              {monthDays(calMonth).map((d) => {
-                const k = calKind.kind(d);
-                const h = holidayOn(d);
-                const beforeStart = !!calData?.startDate && d < calData.startDate;
-                const style =
-                  beforeStart ? 'bg-slate-50 border-dashed border-slate-200 text-slate-300'
-                  : k === 'holiday' ? 'bg-amber-50 border-amber-200 text-amber-800'
-                  : k === 'weekly-off' ? 'bg-slate-100 border-slate-200 text-slate-400'
-                  : k === 'special-working' ? 'bg-sky-50 border-sky-200 text-sky-800'
-                  : 'bg-white border-slate-200 text-slate-800';
-                return (
-                  <button
-                    key={d}
-                    onClick={() => { setSelDay(d); setDayName(''); }}
-                    className={`min-h-[3.5rem] rounded-xl border p-1.5 text-left text-xs font-bold transition cursor-pointer hover:brightness-95 ${style}`}
-                    style={selDay === d ? { boxShadow: `0 0 0 2px ${preset.primaryColor}` } : undefined}
-                    title={beforeStart ? `Before the attendance start date (${calData.startDate})` : h?.name || workingOn(d)?.name || ''}
-                  >
-                    {Number(d.slice(8))}
-                    {(h || workingOn(d)) && <span className="block text-[10px] font-semibold truncate">{h?.name || workingOn(d)?.name}</span>}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="px-4 py-3 border-t border-slate-200/80 bg-slate-50 flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-bold text-slate-800">{selDay} ({WEEKDAY_NAMES[weekdayOf(selDay)]})</span>
-              {(() => {
-                const k = calKind.kind(selDay);
-                if (k === 'holiday') {
-                  const h = holidayOn(selDay);
-                  return (
-                    <>
-                      {chip('bg-amber-50 text-amber-700 border-amber-200', `${h?.name || 'Holiday'} (${h?.type || 'School'})`)}
-                      <button className={`${btn} text-rose-600`} onClick={() => runCal(() => attendanceApi.removeHoliday(selDay), 'Holiday removed.')}><Trash2 className="w-3.5 h-3.5" /> Remove holiday</button>
-                    </>
-                  );
-                }
-                if (k === 'special-working') {
-                  return (
-                    <>
-                      {chip('bg-sky-50 text-sky-700 border-sky-200', workingOn(selDay)?.name || 'Working day')}
-                      <button className={`${btn} text-rose-600`} onClick={() => runCal(() => attendanceApi.removeWorkingDay(selDay), 'Special working day removed.')}><Trash2 className="w-3.5 h-3.5" /> Remove special working day</button>
-                    </>
-                  );
-                }
-                return (
-                  <>
-                    {chip('bg-slate-50 text-slate-600 border-slate-200', k === 'weekly-off' ? 'Weekly off' : 'Working day')}
-                    {k === 'weekly-off' && (
-                      <>
-                        <input className={`${textInput} w-44`} placeholder="Reason (optional)" value={dayName} onChange={(e) => setDayName(e.target.value)} />
-                        <button className={btn} onClick={() => runCal(() => attendanceApi.addWorkingDay(selDay, dayName), 'Marked as a special working day.')}><CalendarDays className="w-3.5 h-3.5" /> Open as working day</button>
-                      </>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-
-          <div className={panel}>
-            <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800">Add holiday (one day or several days)</div>
-            <div className={bar}>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold">From: <DatePicker value={rFrom} onChange={(v) => { setRFrom(v); if (rTo < v) setRTo(v); }} themeColor={themeKey} allowClear={false} size="sm" className="w-36" /></div>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold">To: <DatePicker value={rTo} onChange={setRTo} minDate={rFrom} themeColor={themeKey} allowClear={false} size="sm" className="w-36" /></div>
-              <input className={`${textInput} w-72`} placeholder="Holiday name (for example Eid, Summer vacation)" value={rName} onChange={(e) => setRName(e.target.value)} />
-              <select className={`${textInput} py-1.5`} value={rType} onChange={(e) => setRType(e.target.value)}>
-                {HOLIDAY_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-              <button className={primaryBtn} style={primaryStyle} onClick={() => runCal(async () => { await attendanceApi.addHoliday(rFrom, rTo, rName, rType); setRName(''); setCalMonth(rFrom.slice(0, 7)); }, 'Holiday added.')}><Plus className="w-4 h-4" /> Add holiday</button>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {holidayGroups.map((g) => (
-                <div key={`${g.from}${g.to}${g.name}`} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-slate-50">
-                  <span>
-                    <span className="font-mono font-semibold">{g.from === g.to ? g.from : `${g.from} to ${g.to}`}</span>
-                    <span className="text-slate-600"> &bull; {g.name} ({g.type}) &bull; {g.count} {g.count === 1 ? 'day' : 'days'}</span>
+        return (
+          <div className="space-y-5">
+            {/* Section 1: Attendance Start Date */}
+            <div className={`${calCard} p-5 space-y-4`}>
+              <div className={calSectionHead}>
+                <h3 className="text-sm font-bold text-slate-900">Attendance start date</h3>
+                {calData?.startDate ? (
+                  <span className={`${calPill} bg-emerald-50 text-emerald-700 border-emerald-200`}>
+                    Counting from {calData.startDate}
                   </span>
-                  <button className={`${btn} text-rose-600`} onClick={() => setHolidayToRemove(g)} title="Remove this holiday"><Trash2 className="w-3.5 h-3.5" /> Remove</button>
+                ) : (
+                  <span className={`${calPill} bg-slate-50 text-slate-500 border-slate-200`}>
+                    No start cutoff
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="w-full sm:w-56">
+                  <DatePicker
+                    value={startDraft}
+                    onChange={(v) => { setStartTouched(true); setStartDraft(v || ''); }}
+                    themeColor={themeKey}
+                    allowClear
+                    size="field"
+                    placeholder="Select date"
+                  />
                 </div>
-              ))}
-              {holidayGroups.length === 0 && <div className="p-6 text-center text-slate-400 italic text-xs">No holidays in this month.</div>}
+                <button
+                  type="button"
+                  className={calPrimaryBtn}
+                  style={primaryStyle}
+                  disabled={!canManage}
+                  onClick={() => runCal(async () => { await attendanceApi.setStartDate(startDraft || null); setStartTouched(false); }, startDraft ? 'Attendance start date saved.' : 'Attendance start date cleared.')}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Save</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                The day the school starts using attendance in the app. Earlier dates cannot be marked and are not counted anywhere. A student who joined later starts on their own date (set in the student's profile; when none is set, the admission date applies).
+              </p>
+            </div>
+
+            {/* Section 2: Attendance Month Lock */}
+            <div className={`${calCard} p-5 space-y-4 relative z-20`}>
+              <div className={calSectionHead}>
+                <h3 className="text-sm font-bold text-slate-900">Attendance month lock</h3>
+                {isCalMonthLocked ? (
+                  <span className={`${calPill} bg-rose-50 text-rose-700 border-rose-200`}>
+                    <Lock className="w-3 h-3" />
+                    <span>{calMonth} is locked</span>
+                  </span>
+                ) : (
+                  <span className={`${calPill} bg-emerald-50 text-emerald-700 border-emerald-200`}>
+                    <Unlock className="w-3 h-3" />
+                    <span>{calMonth} is open</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="w-full sm:w-56">
+                  <MonthPicker
+                    value={calMonth}
+                    onChange={setCalMonth}
+                    closedMonths={locks.map((l) => l.month)}
+                    themeColor={themeKey}
+                    variant="input"
+                    size="field"
+                    idPrefix="attendance-lock-month"
+                    className="w-full"
+                  />
+                </div>
+                {isCalMonthLocked ? (
+                  <button
+                    type="button"
+                    className={calUnlockBtn}
+                    disabled={!canManage}
+                    onClick={() => runCal(() => attendanceApi.unlockMonth(calMonth), `Attendance of ${calMonth} reopened.`)}
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Unlock {calMonth}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={calLockBtn}
+                    disabled={!canManage}
+                    onClick={() => runCal(() => attendanceApi.lockMonth(calMonth), `Attendance of ${calMonth} locked.`)}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Lock {calMonth}</span>
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Once a month is locked, only people with the manage-attendance permission can change its attendance. This is separate from locking the fee books.
+                {locks.length > 0 && (
+                  <span className="font-semibold text-slate-700 tabular-nums">
+                    {' '}Locked now: {locks.map((l) => l.month).join(', ')}.
+                  </span>
+                )}
+              </p>
+            </div>
+
+            {/* Section 3: Weekly Off Days */}
+            <div className={`${calCard} p-5 space-y-4`}>
+              <div className={calSectionHead}>
+                <h3 className="text-sm font-bold text-slate-900">Weekly off days</h3>
+                {offTouched ? (
+                  <span className={`${calPill} bg-amber-50 text-amber-700 border-amber-200`}>
+                    Unsaved changes
+                  </span>
+                ) : (
+                  <span className={`${calPill} bg-slate-50 text-slate-600 border-slate-200`}>
+                    {offDraft.length} {offDraft.length === 1 ? 'day' : 'days'} off
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {WEEKDAY_NAMES.map((n, i) => {
+                  const checked = offDraft.includes(i);
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      title={n}
+                      aria-pressed={checked}
+                      onClick={() => {
+                        setOffTouched(true);
+                        setOffDraft((cur) => (checked ? cur.filter((x) => x !== i) : [...cur, i]));
+                      }}
+                      className={`h-[34px] px-3 rounded-lg border text-xs font-bold transition cursor-pointer inline-flex items-center justify-center whitespace-nowrap ${
+                        checked
+                          ? 'bg-teal-50 border-teal-500 text-teal-900'
+                          : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {n.slice(0, 3)}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className={calPrimaryBtn}
+                  style={primaryStyle}
+                  onClick={() => runCal(async () => { await attendanceApi.setOffDays(offDraft); setOffTouched(false); }, 'Weekly off days saved.')}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Save</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Closed on these days: attendance cannot be taken and they are not counted. A special working day can reopen any of them.
+              </p>
+            </div>
+
+            {/* Section 4 & 5: Monthly Calendar & Holidays Workspace */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left (7 cols): Full Month Calendar */}
+              <div className={`lg:col-span-7 ${calCard} relative z-10`}>
+                <div className="p-5 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+                  <div className="w-full sm:w-52">
+                    <MonthPicker
+                      value={calMonth}
+                      onChange={setCalMonth}
+                      closedMonths={locks.map((l) => l.month)}
+                      themeColor={themeKey}
+                      variant="input"
+                      size="field"
+                      idPrefix="attendance-cal-month"
+                      className="w-full"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`${calPill} bg-white text-slate-700 border-slate-200`}>
+                      Working {monthStats.working}
+                    </span>
+                    <span className={`${calPill} bg-slate-100 text-slate-600 border-slate-200`}>
+                      Weekly off {monthStats.off}
+                    </span>
+                    <span className={`${calPill} bg-amber-50 text-amber-800 border-amber-200`}>
+                      Holiday {monthStats.holiday}
+                    </span>
+                    <span className={`${calPill} bg-sky-50 text-sky-800 border-sky-200`}>
+                      Special {monthStats.special}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Calendar Grid */}
+                <div className="p-5">
+                  <div className="grid grid-cols-7 gap-2 mb-2">
+                    {WEEKDAY_NAMES.map((n, idx) => (
+                      <div
+                        key={n}
+                        className={`text-center text-[11px] font-bold tracking-wide ${
+                          (calData?.offDays || []).includes(idx) ? 'text-slate-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {n.slice(0, 3)}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 gap-2">
+                    {Array.from({ length: weekdayOf(`${calMonth}-01`) }, (_, i) => (
+                      <div key={`b${i}`} className="min-h-[4rem]" />
+                    ))}
+                    {daysInCalMonth.map((d) => {
+                      const k = calKind.kind(d);
+                      const h = holidayOn(d);
+                      const w = workingOn(d);
+                      const beforeStart = !!calData?.startDate && d < calData.startDate;
+                      const isSelected = selDay === d;
+                      const isToday = d === today;
+                      const cellStyle = beforeStart
+                        ? 'bg-slate-50/70 border-dashed border-slate-200 text-slate-300 hover:bg-slate-50'
+                        : k === 'holiday'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100/70'
+                        : k === 'weekly-off'
+                        ? 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200/70'
+                        : k === 'special-working'
+                        ? 'bg-sky-50 border-sky-200 text-sky-900 hover:bg-sky-100/70'
+                        : 'bg-white border-slate-200 text-slate-800 hover:border-slate-300 hover:bg-slate-50';
+
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => { setSelDay(d); setDayName(''); }}
+                          className={`min-h-[4rem] rounded-lg border p-2 text-left transition cursor-pointer flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${cellStyle}`}
+                          style={isSelected ? { boxShadow: `0 0 0 2px ${preset.primaryColor}`, borderColor: preset.primaryColor } : undefined}
+                          title={beforeStart ? `Before the attendance start date (${calData.startDate})` : h?.name || w?.name || ''}
+                        >
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span
+                              className={`text-xs font-bold tabular-nums leading-none ${isToday ? 'underline decoration-2 underline-offset-2' : ''}`}
+                              style={isToday && !beforeStart ? { color: preset.primaryColor } : undefined}
+                            >
+                              {Number(d.slice(8))}
+                            </span>
+                            {!beforeStart && k === 'holiday' && (
+                              <span className="text-[9px] font-bold text-amber-700 leading-none">H</span>
+                            )}
+                            {!beforeStart && k === 'special-working' && (
+                              <span className="text-[9px] font-bold text-sky-700 leading-none">Open</span>
+                            )}
+                            {!beforeStart && k === 'weekly-off' && (
+                              <span className="text-[9px] font-semibold text-slate-400 leading-none">Off</span>
+                            )}
+                          </div>
+
+                          {(h || w) ? (
+                            <span className="block text-[10px] font-semibold truncate w-full leading-tight mt-1">
+                              {h?.name || w?.name}
+                            </span>
+                          ) : beforeStart ? (
+                            <span className="block text-[9px] font-medium truncate w-full leading-tight mt-1">
+                              Pre-start
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Selected Day Bar */}
+                <div className="px-5 py-3.5 border-t border-slate-200/80 bg-slate-50/60 rounded-b-2xl flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-bold text-slate-900 tabular-nums">
+                      {selDay} ({WEEKDAY_NAMES[weekdayOf(selDay)]})
+                    </span>
+                    {(() => {
+                      const k = calKind.kind(selDay);
+                      if (k === 'holiday') {
+                        const h = holidayOn(selDay);
+                        return (
+                          <span className={`${calPill} bg-amber-50 text-amber-800 border-amber-200`}>
+                            {h?.name || 'Holiday'} ({h?.type || 'School'})
+                          </span>
+                        );
+                      }
+                      if (k === 'special-working') {
+                        return (
+                          <span className={`${calPill} bg-sky-50 text-sky-800 border-sky-200`}>
+                            {workingOn(selDay)?.name || 'Special working day'}
+                          </span>
+                        );
+                      }
+                      if (k === 'weekly-off') {
+                        return (
+                          <span className={`${calPill} bg-slate-100 text-slate-600 border-slate-200`}>
+                            Weekly off
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className={`${calPill} bg-white text-slate-700 border-slate-200`}>
+                          Working day
+                        </span>
+                      );
+                    })()}
+                    {calData?.startDate && selDay < calData.startDate && (
+                      <span className="text-[11px] text-slate-500">
+                        Before start date ({calData.startDate})
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {(() => {
+                      const k = calKind.kind(selDay);
+                      if (k === 'holiday') {
+                        return (
+                          <button
+                            type="button"
+                            className={calDangerBtn}
+                            onClick={() => runCal(() => attendanceApi.removeHoliday(selDay), 'Holiday removed.')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove holiday</span>
+                          </button>
+                        );
+                      }
+                      if (k === 'special-working') {
+                        return (
+                          <button
+                            type="button"
+                            className={calDangerBtn}
+                            onClick={() => runCal(() => attendanceApi.removeWorkingDay(selDay), 'Special working day removed.')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove special working day</span>
+                          </button>
+                        );
+                      }
+                      if (k === 'weekly-off') {
+                        return (
+                          <>
+                            <input
+                              className={`${calField} w-44`}
+                              placeholder="Reason (optional)"
+                              value={dayName}
+                              onChange={(e) => setDayName(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className={calSecondaryBtn}
+                              onClick={() => runCal(() => attendanceApi.addWorkingDay(selDay, dayName), 'Marked as a special working day.')}
+                            >
+                              <CalendarDays className="w-3.5 h-3.5" />
+                              <span>Open as working day</span>
+                            </button>
+                          </>
+                        );
+                      }
+                      return null;
+                    })()}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right (5 cols): Add Holiday Form & Monthly Holidays List */}
+              <div className={`lg:col-span-5 ${calCard} overflow-hidden`}>
+                <div className="p-5 space-y-4">
+                  <div className={calSectionHead}>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Add holiday</h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        One day or several consecutive days.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 text-xs mb-1">From</label>
+                      <DatePicker
+                        value={rFrom}
+                        onChange={(v) => { setRFrom(v); if (rTo < v) setRTo(v); }}
+                        themeColor={themeKey}
+                        allowClear={false}
+                        size="field"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 text-xs mb-1">To</label>
+                      <DatePicker
+                        value={rTo}
+                        onChange={setRTo}
+                        minDate={rFrom}
+                        themeColor={themeKey}
+                        allowClear={false}
+                        size="field"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-bold text-slate-700 text-xs mb-1">Holiday name</label>
+                      <input
+                        className={`${calField} w-full`}
+                        placeholder="e.g. Eid, Summer vacation"
+                        value={rName}
+                        onChange={(e) => setRName(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 text-xs mb-1">Type</label>
+                      <select
+                        className={`${calField} w-full font-semibold text-slate-800 cursor-pointer`}
+                        value={rType}
+                        onChange={(e) => setRType(e.target.value)}
+                      >
+                        {HOLIDAY_TYPES.map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`${calPrimaryBtn} w-full`}
+                    style={primaryStyle}
+                    onClick={() => runCal(async () => { await attendanceApi.addHoliday(rFrom, rTo, rName, rType); setRName(''); setCalMonth(rFrom.slice(0, 7)); }, 'Holiday added.')}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add holiday</span>
+                  </button>
+                </div>
+
+                {/* Holidays List */}
+                <div className="border-t border-slate-200/80">
+                  <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200/80 flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold text-slate-800">Holidays in {calMonth}</h4>
+                    <span className={`${calPill} bg-white text-slate-600 border-slate-200`}>
+                      {holidayGroups.length} {holidayGroups.length === 1 ? 'entry' : 'entries'}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto custom-scrollbar">
+                    {holidayGroups.map((g) => (
+                      <div key={`${g.from}${g.to}${g.name}`} className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 truncate">{g.name}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-medium text-slate-700">
+                              {g.from === g.to ? g.from : `${g.from} to ${g.to}`}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span>{g.type}</span>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span>{g.count} {g.count === 1 ? 'day' : 'days'}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className={calDangerBtn}
+                          onClick={() => setHolidayToRemove(g)}
+                          title="Remove this holiday"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    ))}
+                    {holidayGroups.length === 0 && (
+                      <div className="p-8 text-center space-y-1.5">
+                        <CalendarOff className="w-5 h-5 text-slate-300 mx-auto" />
+                        <p className="text-xs font-medium text-slate-500">No holidays in this month</p>
+                        <p className="text-[11px] text-slate-400">Use the form above to schedule a closure.</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       <ConfirmModal
         isOpen={!!holidayToRemove}
         title="Remove holiday"

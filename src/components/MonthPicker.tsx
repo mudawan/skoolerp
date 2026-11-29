@@ -16,6 +16,7 @@ export interface MonthPickerProps {
   compact?: boolean;
   showSteppers?: boolean;
   variant?: 'pill' | 'input' | 'icon';
+  size?: 'sm' | 'md' | 'field';
   disabled?: boolean;
   minYear?: number;
   maxYear?: number;
@@ -47,6 +48,7 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({
   compact = false,
   showSteppers = true,
   variant = 'pill',
+  size = 'sm',
   disabled = false,
   minYear = 2020,
   maxYear = 2035,
@@ -274,7 +276,9 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({
                 }
               : undefined
           }
-          className={`w-full flex items-center justify-between px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold transition hover:border-slate-300 focus:outline-none ${
+          className={`w-full flex items-center justify-between px-2.5 ${
+            size === 'md' ? 'h-[38px]' : size === 'field' ? 'h-[34px]' : 'py-1.5'
+          } bg-white border border-slate-200 rounded-lg text-xs font-semibold transition hover:border-slate-300 focus:outline-none ${
             disabled ? 'opacity-50 cursor-not-allowed bg-slate-50' : 'text-slate-800'
           }`}
         >

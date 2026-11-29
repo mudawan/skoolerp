@@ -2669,116 +2669,100 @@ export const TransportView: React.FC = () => {
             </div>
           )}
 
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs">
-            <div>
-              <h3 className="font-bold text-slate-900 text-sm">
-                Student Transport Assignments ({activeMonth})
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                Prorated fare formula: (Base Stop Fare − Discount) × (Days Availed ÷ {totalDaysInMonth} Days) × Trip Factor
-              </p>
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs">
+            {/* Row 1: title on the left, the three actions on the right (one size, one primary) */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-4">
+              <div className="min-w-0">
+                <h3 className="font-bold text-slate-900 text-sm">Student Transport Assignments ({activeMonth})</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Fare = (Stop Fare &minus; Discount) &times; (Days Availed &divide; {totalDaysInMonth}) &times; Trip Factor
+                </p>
+              </div>
+
+              {hasPermission('transport.manage') && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleOpenBulkCsvModal}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer whitespace-nowrap"
+                    title="Upload student transport assignments via CSV"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Import CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyPreviousMonth}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer whitespace-nowrap"
+                    title={`Preview and copy transport assignments from the previous month with ${globalMonthDays} active days`}
+                  >
+                    <Copy className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Copy Previous Month</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAddAssignment}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs transition cursor-pointer whitespace-nowrap"
+                    title="Search for a student to add or edit their transport assignment"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New / Edit Assignment</span>
+                  </button>
+                </div>
+              )}
             </div>
 
+            {/* Row 2: active days for the month, set once and applied to every assignment */}
             {hasPermission('transport.manage') && (
-              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-                {/* Compact Integrated Active Days Control with Presets and Apply Button */}
-                <div
-                  id="transport-global-active-days-control"
-                  className="flex flex-wrap sm:inline-flex items-center bg-slate-50 border border-slate-200 rounded-xl p-1.5 sm:p-1 text-xs shadow-2xs gap-1.5 w-full sm:w-auto max-w-full justify-between sm:justify-start"
-                >
-                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap xs:flex-nowrap">
-                    <div className="flex items-center gap-1 pl-1 text-slate-700 font-bold text-xs shrink-0">
-                      <CalendarDays className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                      <span className="text-[11px] whitespace-nowrap">Days:</span>
-                    </div>
-
-                    <NumericInput
-
-                      min="0"
-                      max={totalDaysInMonth}
-                      value={globalMonthDays}
-                      onWheel={(e) => (e.target as HTMLElement).blur()}
-                      onChange={(e) => handleGlobalDaysChange(Number(e.target.value))}
-                      className="w-10 text-center font-bold text-slate-900 text-xs py-1 bg-white rounded-lg border border-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500 shadow-2xs shrink-0"
-                      title={`Active days in ${activeMonth} (0 to ${totalDaysInMonth})`}
-                    />
-
-                    <span className="text-[11px] font-semibold text-slate-400 shrink-0">/{totalDaysInMonth}d</span>
-
-                    <select
-                      value={globalMonthDays}
-                      onChange={(e) => handleGlobalDaysChange(Number(e.target.value))}
-                      className="bg-white hover:bg-slate-100 text-slate-700 font-semibold text-[11px] py-1 px-1.5 rounded-lg border border-slate-200 focus:outline-none focus:ring-1 focus:ring-teal-500 cursor-pointer shadow-2xs max-w-[110px] sm:max-w-none truncate shrink-0"
-                      title="Quick select preset days"
-                    >
-                      <option value={totalDaysInMonth}>Full ({totalDaysInMonth}d)</option>
-                      <option value={22}>22d (Working)</option>
-                      <option value={Math.round(totalDaysInMonth / 2)}>Half ({Math.round(totalDaysInMonth / 2)}d)</option>
-                      <option value={26}>26d</option>
-                      <option value={24}>24d</option>
-                      <option value={20}>20d</option>
-                      <option value={15}>15d</option>
-                      <option value={10}>10d</option>
-                      <option value={0}>0d</option>
-                      {![
-                        totalDaysInMonth,
-                        22,
-                        Math.round(totalDaysInMonth / 2),
-                        26,
-                        24,
-                        20,
-                        15,
-                        10,
-                        0,
-                      ].includes(globalMonthDays) && (
-                        <option value={globalMonthDays}>{globalMonthDays}d (Custom)</option>
-                      )}
-                    </select>
-                  </div>
-
-                  {/* Apply to All Button */}
-                  {activeMonthAssignments.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleApplyGlobalDaysToAll}
-                      className="inline-flex items-center justify-center gap-1 bg-teal-600 hover:bg-teal-700 active:bg-teal-800 text-white font-bold px-2.5 py-1 rounded-lg text-[11px] shadow-2xs transition-colors cursor-pointer whitespace-nowrap w-full xs:w-auto shrink-0"
-                      title={`Apply ${globalMonthDays} active days to all ${activeMonthAssignments.length} transport assignments in ${activeMonth}`}
-                    >
-                      <Check className="w-3 h-3 shrink-0" />
-                      <span>Apply All ({activeMonthAssignments.length})</span>
-                    </button>
-                  )}
+              <div
+                id="transport-global-active-days-control"
+                className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 bg-slate-50 border-t border-slate-200/80 rounded-b-2xl text-xs"
+              >
+                <span className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+                  <CalendarDays className="w-3.5 h-3.5 text-teal-600" /> Active days in {activeMonth}
+                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <NumericInput
+                    min="0"
+                    max={totalDaysInMonth}
+                    value={globalMonthDays}
+                    onWheel={(e) => (e.target as HTMLElement).blur()}
+                    onChange={(e) => handleGlobalDaysChange(Number(e.target.value))}
+                    className="w-14 text-center font-bold text-slate-900 text-xs px-2 py-2 bg-white rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
+                    title={`Active days in ${activeMonth} (0 to ${totalDaysInMonth})`}
+                  />
+                  <span className="text-slate-500 font-semibold">of {totalDaysInMonth}</span>
                 </div>
-
-                {/* Copy Previous Month Button */}
-                <button
-                  type="button"
-                  onClick={handleCopyPreviousMonth}
-                  className="flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold px-3 py-2 rounded-xl text-xs shadow-xs cursor-pointer transition-colors whitespace-nowrap flex-1 xs:flex-initial"
-                  title={`Preview and copy transport assignments from the previous month with ${globalMonthDays} active days`}
+                <select
+                  value={globalMonthDays}
+                  onChange={(e) => handleGlobalDaysChange(Number(e.target.value))}
+                  className="bg-white text-slate-700 font-semibold text-xs px-2.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 cursor-pointer"
+                  title="Quick select preset days"
                 >
-                  <Copy className="w-3.5 h-3.5 text-teal-600" />
-                  <span>Copy Previous Month</span>
-                </button>
-
-                {/* Import CSV Button */}
-                <button
-                  type="button"
-                  onClick={handleOpenBulkCsvModal}
-                  className="flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-teal-700 border border-teal-200 hover:border-teal-300 font-bold px-3 py-2 rounded-xl text-xs shadow-xs cursor-pointer transition-colors whitespace-nowrap flex-1 xs:flex-initial"
-                  title="Upload student transport assignments via CSV"
-                >
-                  <Upload className="w-3.5 h-3.5 text-teal-600" />
-                  <span>Import CSV</span>
-                </button>
-
-                <button
-                  onClick={handleOpenAddAssignment}
-                  className="flex items-center justify-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white font-bold px-3.5 py-2 rounded-xl text-xs shadow-xs cursor-pointer transition-colors whitespace-nowrap w-full xs:w-auto"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>New / Edit Assignment</span>
-                </button>
+                  <option value={totalDaysInMonth}>Full month ({totalDaysInMonth} days)</option>
+                  <option value={22}>22 days (working)</option>
+                  <option value={Math.round(totalDaysInMonth / 2)}>Half month ({Math.round(totalDaysInMonth / 2)} days)</option>
+                  <option value={26}>26 days</option>
+                  <option value={24}>24 days</option>
+                  <option value={20}>20 days</option>
+                  <option value={15}>15 days</option>
+                  <option value={10}>10 days</option>
+                  <option value={0}>0 days</option>
+                  {![totalDaysInMonth, 22, Math.round(totalDaysInMonth / 2), 26, 24, 20, 15, 10, 0].includes(globalMonthDays) && (
+                    <option value={globalMonthDays}>{globalMonthDays} days (custom)</option>
+                  )}
+                </select>
+                {activeMonthAssignments.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleApplyGlobalDaysToAll}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 text-teal-700 font-bold text-xs transition cursor-pointer whitespace-nowrap"
+                    title={`Apply ${globalMonthDays} active days to all ${activeMonthAssignments.length} transport assignments in ${activeMonth}`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Apply to all {activeMonthAssignments.length}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
