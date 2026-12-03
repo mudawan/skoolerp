@@ -28,7 +28,6 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
-  History,
   Info,
   Loader2,
   Printer,
@@ -528,27 +527,16 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
   return (
     <div className="space-y-6 print:space-y-4">
-      {/* Top Header Card */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4 print:hidden">
-        <div>
-          <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-teal-50 text-teal-700">
-              <History className="w-5 h-5" />
-            </div>
-            <h2 className="text-lg font-bold text-slate-900">
-              Student Fee Collections & Billing Ledger
-            </h2>
-          </div>
-          <p className="text-xs text-slate-500 mt-1">
-            Complete financial audit trail, monthly vouchers, collection dates, deposits, and outstanding balances for any registered student.
-          </p>
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+      {/* Student Selector & Quick Actions */}
+      <div className="bg-white px-5 py-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+        <div className="flex items-center gap-3 flex-1 min-w-0">
+          <label className="text-xs font-bold text-slate-700 whitespace-nowrap shrink-0 hidden md:inline">
+            Student:
+          </label>
           {/* Student Combobox / Quick Selector */}
-          <div className="relative w-full sm:w-80">
+          <div className="relative w-full sm:w-96">
             <div className="relative">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 placeholder="Search Reg #, Name, Class..."
@@ -558,7 +546,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                   setIsDropdownOpen(true);
                 }}
                 onFocus={() => setIsDropdownOpen(true)}
-                className="w-full pl-9.5 pr-8 py-2 bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition"
+                className="w-full h-[34px] pl-9 pr-8 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition"
               />
               {studentSearch || selectedStudentId ? (
                 <button
@@ -628,61 +616,61 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
               </>
             )}
           </div>
+        </div>
 
-          {/* Header Action Buttons for Export PDF & Print Ledger */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              id="btn-ledger-header-export-pdf"
-              type="button"
-              onClick={handleExportPdf}
-              disabled={!hasLedgerRecords || isExportingPdf || isPrinting}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-2xs transition ${
-                !hasLedgerRecords
-                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                  : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
-              }`}
-              title={
-                !currentStudent
-                  ? 'Select a student to export PDF ledger'
-                  : !hasLedgerRecords
-                  ? 'No fee or collection records available for this student'
-                  : 'Export official printable PDF statement'
-              }
-            >
-              {isExportingPdf ? (
-                <Loader2 className="w-4 h-4 animate-spin text-teal-400" />
-              ) : (
-                <FileText className="w-4 h-4 text-teal-400" />
-              )}
-              <span>{isExportingPdf ? 'Exporting...' : 'Export PDF'}</span>
-            </button>
+        {/* Header Action Buttons for Export PDF & Print Ledger */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            id="btn-ledger-header-export-pdf"
+            type="button"
+            onClick={handleExportPdf}
+            disabled={!hasLedgerRecords || isExportingPdf || isPrinting}
+            className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold shadow-xs transition whitespace-nowrap shrink-0 ${
+              !hasLedgerRecords
+                ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+            }`}
+            title={
+              !currentStudent
+                ? 'Select a student to export PDF ledger'
+                : !hasLedgerRecords
+                ? 'No fee or collection records available for this student'
+                : 'Export official printable PDF statement'
+            }
+          >
+            {isExportingPdf ? (
+              <Loader2 className="w-4 h-4 animate-spin text-teal-400" />
+            ) : (
+              <FileText className="w-4 h-4 text-teal-400" />
+            )}
+            <span>{isExportingPdf ? 'Exporting...' : 'Export PDF'}</span>
+          </button>
 
-            <button
-              id="btn-ledger-header-print"
-              type="button"
-              onClick={handlePrint}
-              disabled={!hasLedgerRecords || isPrinting || isExportingPdf}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-2xs transition ${
-                !hasLedgerRecords
-                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                  : 'bg-teal-700 hover:bg-teal-800 text-white cursor-pointer'
-              }`}
-              title={
-                !currentStudent
-                  ? 'Select a student to print ledger statement'
-                  : !hasLedgerRecords
-                  ? 'No fee or collection records available for this student'
-                  : 'Print official clean ledger statement'
-              }
-            >
-              {isPrinting ? (
-                <Loader2 className="w-4 h-4 animate-spin text-white" />
-              ) : (
-                <Printer className="w-4 h-4" />
-              )}
-              <span>{isPrinting ? 'Preparing...' : 'Print Ledger'}</span>
-            </button>
-          </div>
+          <button
+            id="btn-ledger-header-print"
+            type="button"
+            onClick={handlePrint}
+            disabled={!hasLedgerRecords || isPrinting || isExportingPdf}
+            className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold shadow-xs transition whitespace-nowrap shrink-0 ${
+              !hasLedgerRecords
+                ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                : 'bg-teal-700 hover:bg-teal-800 text-white cursor-pointer'
+            }`}
+            title={
+              !currentStudent
+                ? 'Select a student to print ledger statement'
+                : !hasLedgerRecords
+                ? 'No fee or collection records available for this student'
+                : 'Print official clean ledger statement'
+            }
+          >
+            {isPrinting ? (
+              <Loader2 className="w-4 h-4 animate-spin text-white" />
+            ) : (
+              <Printer className="w-4 h-4" />
+            )}
+            <span>{isPrinting ? 'Preparing...' : 'Print Ledger'}</span>
+          </button>
         </div>
       </div>
 
@@ -799,7 +787,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                   id="btn-ledger-copy-clipboard"
                   onClick={handleCopyToClipboard}
                   disabled={!hasLedgerRecords}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                  className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white whitespace-nowrap shrink-0"
                   title={
                     !hasLedgerRecords
                       ? 'No fee or collection records available to copy'
@@ -824,7 +812,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                   id="btn-ledger-export-excel"
                   onClick={handleExportCsv}
                   disabled={!hasLedgerRecords}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-emerald-700 border border-emerald-200 hover:border-emerald-300 rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                  className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 bg-white hover:bg-slate-50 text-emerald-700 border border-emerald-200 hover:border-emerald-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white whitespace-nowrap shrink-0"
                   title={
                     !hasLedgerRecords
                       ? 'No fee or collection records available to export'
@@ -840,7 +828,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                   id="btn-ledger-export-pdf"
                   onClick={handleExportPdf}
                   disabled={!hasLedgerRecords || isExportingPdf || isPrinting}
-                  className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-900"
+                  className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-900 whitespace-nowrap shrink-0"
                   title={
                     !hasLedgerRecords
                       ? 'No fee or collection records available for this student'
@@ -860,7 +848,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                   id="btn-ledger-print"
                   onClick={handlePrint}
                   disabled={!hasLedgerRecords || isPrinting || isExportingPdf}
-                  className="flex items-center gap-1.5 px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-teal-700"
+                  className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-teal-700 whitespace-nowrap shrink-0"
                   title={
                     !hasLedgerRecords
                       ? 'No fee or collection records available for this student'
@@ -1004,10 +992,10 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
           {/* Table Toolbar & Search Filter */}
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/70 print:hidden">
+            <div className="px-5 py-4 border-b border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white print:hidden">
               <div className="flex items-center gap-2">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                  Fee Collections & Billing Records ({ledgerEntries.length})
+                <h4 className="text-sm font-bold text-slate-900">
+                  Fee Collections &amp; Billing Records ({ledgerEntries.length})
                 </h4>
               </div>
 
@@ -1020,19 +1008,20 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                     placeholder="Filter month, voucher #, txn..."
                     value={tableSearch}
                     onChange={(e) => setTableSearch(e.target.value)}
-                    className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500/20 w-48"
+                    className="h-[34px] pl-8 pr-3 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 w-48 transition"
                   />
                 </div>
 
                 {/* Status Filter Buttons */}
-                <div className="flex items-center bg-white border border-slate-200 rounded-lg p-0.5 text-xs font-bold">
+                <div className="inline-flex items-center gap-0.5 h-[34px] bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-xs font-bold">
                   {(['ALL', 'Paid', 'Partial', 'Unpaid'] as const).map((st) => (
                     <button
                       key={st}
+                      type="button"
                       onClick={() => setStatusFilter(st)}
-                      className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                      className={`h-[28px] px-2.5 rounded-md transition cursor-pointer ${
                         statusFilter === st
-                          ? 'bg-slate-900 text-white shadow-2xs'
+                          ? 'bg-white text-slate-900 shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1043,11 +1032,12 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
                 {/* Sort toggle */}
                 <button
+                  type="button"
                   onClick={() => {
                     setSortColumn('month');
                     setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
                   }}
-                  className="flex items-center gap-1 px-2.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-[34px] px-3.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold cursor-pointer transition"
                   title="Toggle Chronological / Reverse Order"
                 >
                   <ArrowUpDown className="w-3.5 h-3.5" />

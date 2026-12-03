@@ -1071,7 +1071,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               onClick={handleCopy}
               disabled={rows.length === 0}
               title={rows.length === 0 ? 'No records to copy' : 'Copy formatted table to clipboard (Excel / Sheets compatible)'}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer border ${
+              className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer border whitespace-nowrap shrink-0 ${
                 rows.length === 0
                   ? 'bg-slate-50 text-slate-300 border-slate-200/60 cursor-not-allowed'
                   : copied
@@ -1099,7 +1099,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               onClick={handleCsv}
               disabled={rows.length === 0}
               title={rows.length === 0 ? 'No records to export' : 'Download report as UTF-8 CSV'}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer border ${
+              className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer border whitespace-nowrap shrink-0 ${
                 rows.length === 0
                   ? 'bg-slate-50 text-slate-300 border-slate-200/60 cursor-not-allowed'
                   : csvDownloaded
@@ -1127,7 +1127,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               onClick={handleSavePdf}
               disabled={rows.length === 0 || isSavingPdf}
               title={rows.length === 0 ? 'No records to save' : 'Download official PDF document'}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-2xs transition-all cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 rows.length === 0
                   ? 'bg-slate-100 text-slate-300 cursor-not-allowed'
                   : 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -1153,7 +1153,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               onClick={handlePrintPdf}
               disabled={rows.length === 0 || isPrinting}
               title={rows.length === 0 ? 'No records to print' : 'Print official landscape PDF report'}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-2xs transition-all cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 rows.length === 0
                   ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   : 'bg-teal-700 hover:bg-teal-800 text-white'
@@ -1176,15 +1176,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
         {showMode && allRows.length > 0 && (
           <div className="flex flex-col gap-1.5 mb-3 print:hidden">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Payment mode</span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-bold text-slate-600 mr-1">Payment mode:</span>
               <button
                 type="button"
                 onClick={() => setModeFilter([])}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                className={`h-[30px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
                   modeFilter.length === 0
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    ? 'bg-teal-50 text-teal-900 border-teal-500'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
                 }`}
               >
                 All modes
@@ -1197,10 +1197,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     type="button"
                     aria-pressed={on}
                     onClick={() => setModeFilter((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]))}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                    className={`h-[30px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
                       on
-                        ? 'bg-teal-600 text-white border-teal-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        ? 'bg-teal-50 text-teal-900 border-teal-500'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
                     }`}
                   >
                     {modeLabel(m)}
@@ -1391,27 +1391,51 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     );
   };
 
+  const reportMeta = {
+    feeCollection: {
+      title: 'Fee Collection Reports',
+      subtitle: 'Track fee collections by period, class, student, and pending balances.',
+      icon: BarChart3,
+    },
+    studentLedger: {
+      title: 'Student Fee Ledger',
+      subtitle: 'Complete financial audit trail, monthly vouchers, deposits, and outstanding balances for any student.',
+      icon: History,
+    },
+    outstanding: {
+      title: 'Outstanding Arrears',
+      subtitle: 'Audit unpaid student fee balances, overdue months, and post-due fines.',
+      icon: Users,
+    },
+    writeOffs: {
+      title: 'Write-off Register',
+      subtitle: 'Permanent register of written-off student balances and audit reversals.',
+      icon: FileText,
+    },
+  }[reportType];
+  const HeaderIcon = reportMeta.icon;
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs print:hidden">
         <div>
           <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <BarChart3 className="w-6 h-6 text-teal-600 shrink-0" />
-            Financial Reports
+            <HeaderIcon className="w-6 h-6 shrink-0" style={{ color: preset.primaryColor }} />
+            {reportMeta.title}
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Collections, student ledgers and outstanding arrears.
-          </p>
+          <p className="text-xs text-slate-500 mt-1">{reportMeta.subtitle}</p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex items-center bg-teal-50 border border-teal-200 text-teal-900 rounded-xl px-3.5 py-2 text-xs font-bold shadow-2xs">
-            <Calendar className="w-4 h-4 text-teal-600 mr-2 shrink-0" />
-            <span className="text-teal-700 font-medium mr-1.5">Working Month:</span>
-            <span>{formatMonthName(activeMonth)}</span>
+        {reportType === 'feeCollection' && (
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="inline-flex items-center h-[34px] bg-teal-50 border border-teal-200 text-teal-900 rounded-lg px-3 text-xs font-bold shadow-2xs">
+              <Calendar className="w-3.5 h-3.5 text-teal-600 mr-2 shrink-0" />
+              <span className="text-teal-700 font-medium mr-1.5">Working Month:</span>
+              <span>{formatMonthName(activeMonth)}</span>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       <WriteOffModal studentId={writeOffStudentId} onClose={() => setWriteOffStudentId(null)} />
@@ -1421,39 +1445,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ) : reportType === 'writeOffs' ? (
         <WriteOffRegister />
       ) : reportType === 'outstanding' ? (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs">
+          <div className="px-5 py-4 bg-white border-b border-slate-200/80 rounded-t-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
             <div>
-              <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wider">
-                Student Unpaid Fee Arrears Audit ({studentOutstandingRows.length} Defaulters)
+              <h3 className="text-sm font-bold text-slate-900">
+                Unpaid Fee Arrears Audit ({studentOutstandingRows.length} defaulters)
               </h3>
-              <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
-                Student Status:
-                <select
-                  id="select-arrears-status"
-                  value={arrearsStatusFilter}
-                  onChange={(e) => setArrearsStatusFilter(e.target.value as 'all' | 'Active' | 'nonActive')}
-                  className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-800 cursor-pointer focus:outline-none"
-                >
-                  <option value="all">All Statuses ({allOutstandingRows.length})</option>
-                  <option value="Active">Active Only ({allOutstandingRows.filter((r) => r.status === 'Active').length})</option>
-                  <option value="nonActive">Not Active ({allOutstandingRows.filter((r) => r.status !== 'Active').length})</option>
-                </select>
-              </label>
-              <div className="mt-1.5 ml-3 inline-flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
-                Date:
-                <DatePicker
-                  idPrefix="input-arrears-as-of"
-                  value={arrearsAsOf}
-                  onChange={setArrearsAsOf}
-                  themeColor="teal"
-                  allowClear={false}
-                  size="sm"
-                  className="w-36"
-                />
-              </div>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Total Pending Arrears:{' '}
+              <p className="text-xs text-slate-500 mt-0.5">
+                Total pending arrears:{' '}
                 <strong className="text-rose-700 font-bold font-mono">
                   {formatCurrency(totalPending)}
                 </strong>
@@ -1468,7 +1467,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 onClick={handleCopyArrears}
                 disabled={studentOutstandingRows.length === 0}
                 title={studentOutstandingRows.length === 0 ? 'No records to copy' : 'Copy defaulters list to clipboard'}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer border ${
+                className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer border whitespace-nowrap shrink-0 ${
                   studentOutstandingRows.length === 0
                     ? 'bg-slate-50 text-slate-300 border-slate-200/60 cursor-not-allowed'
                     : arrearsCopied
@@ -1496,7 +1495,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 onClick={handleExportArrearsCsv}
                 disabled={studentOutstandingRows.length === 0}
                 title={studentOutstandingRows.length === 0 ? 'No records to export' : 'Download arrears audit report as CSV'}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer border ${
+                className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer border whitespace-nowrap shrink-0 ${
                   studentOutstandingRows.length === 0
                     ? 'bg-slate-50 text-slate-300 border-slate-200/60 cursor-not-allowed'
                     : arrearsCsvDownloaded
@@ -1524,7 +1523,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 onClick={handleSaveArrearsPdf}
                 disabled={studentOutstandingRows.length === 0 || isSavingArrearsPdf}
                 title={studentOutstandingRows.length === 0 ? 'No records to save' : 'Download arrears audit PDF'}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-2xs transition-all cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   studentOutstandingRows.length === 0
                     ? 'bg-slate-100 text-slate-300 cursor-not-allowed'
                     : 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -1550,7 +1549,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 onClick={handlePrintArrears}
                 disabled={studentOutstandingRows.length === 0 || isPrintingArrears}
                 title={studentOutstandingRows.length === 0 ? 'No records to print' : 'Print arrears audit PDF'}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-2xs transition-all cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   studentOutstandingRows.length === 0
                     ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                     : 'bg-teal-700 hover:bg-teal-800 text-white'
@@ -1568,6 +1567,34 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </>
                 )}
               </button>
+            </div>
+          </div>
+
+          <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200/80 flex flex-wrap items-center gap-4 print:hidden">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <span>Student Status:</span>
+              <select
+                id="select-arrears-status"
+                value={arrearsStatusFilter}
+                onChange={(e) => setArrearsStatusFilter(e.target.value as 'all' | 'Active' | 'nonActive')}
+                className="h-[34px] px-3 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition"
+              >
+                <option value="all">All Statuses ({allOutstandingRows.length})</option>
+                <option value="Active">Active Only ({allOutstandingRows.filter((r) => r.status === 'Active').length})</option>
+                <option value="nonActive">Not Active ({allOutstandingRows.filter((r) => r.status !== 'Active').length})</option>
+              </select>
+            </label>
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <span>As of Date:</span>
+              <DatePicker
+                idPrefix="input-arrears-as-of"
+                value={arrearsAsOf}
+                onChange={setArrearsAsOf}
+                themeColor={themeConfig?.color || 'teal'}
+                allowClear={false}
+                size="field"
+                className="w-44"
+              />
             </div>
           </div>
 
@@ -1804,58 +1831,66 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
 
           {/* Generate Reports Section */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-            <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between flex-wrap gap-2">
-              <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wider">
-                Generate Fee Reports
-              </h3>
-              <p className="text-[11px] text-slate-500">{METRIC_LABELS[feeReportTab]}</p>
-            </div>
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs">
+            <div className="px-5 py-4 bg-white border-b border-slate-200/80 rounded-t-2xl flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Generate Fee Reports
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">{METRIC_LABELS[feeReportTab]}</p>
+              </div>
 
-            <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-2 overflow-x-auto print:hidden">
-              {reportTabs.map((t) => {
-                const Icon = t.icon;
-                return (
-                  <button
-                    key={t.key}
-                    onClick={() => handleFeeReportTabChange(t.key)}
-                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                      feeReportTab === t.key
-                        ? 'bg-teal-600 text-white shadow-xs'
-                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    {t.label}
-                  </button>
-                );
-              })}
+              <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 print:hidden shrink-0">
+                {reportTabs.map((t) => {
+                  const Icon = t.icon;
+                  const active = feeReportTab === t.key;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() => handleFeeReportTabChange(t.key)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-white shadow-2xs text-slate-900'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      style={active ? { color: preset.textColor } : undefined}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="p-6">
               {feeReportTab === 'quick' && (
                 <div className="space-y-5">
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="inline-flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 print:hidden">
                     {(
                       [
-                        { key: 'today', label: "View Today's List", icon: CalendarDays },
+                        { key: 'today', label: "Today's List", icon: CalendarDays },
                         { key: 'thisMonth', label: "This Month's List", icon: Wallet },
                         { key: 'lastMonth', label: "Last Month's List", icon: History },
                       ] as { key: QuickPeriod; label: string; icon: typeof Clock }[]
                     ).map((b) => {
                       const Icon = b.icon;
+                      const active = quickPeriod === b.key;
                       return (
                         <button
                           key={b.key}
+                          type="button"
                           onClick={() => setQuickPeriod(b.key)}
-                          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                            quickPeriod === b.key
-                              ? 'bg-teal-600 text-white shadow-xs'
-                              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-white shadow-2xs text-slate-900'
+                              : 'text-slate-600 hover:text-slate-900'
                           }`}
+                          style={active ? { color: preset.textColor } : undefined}
                         >
-                          <Icon className="w-4 h-4" />
-                          {b.label}
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{b.label}</span>
                         </button>
                       );
                     })}
@@ -1872,16 +1907,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-end gap-4 print:hidden">
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
                         From Date
                       </label>
-                      <DatePicker value={dateFrom} onChange={setDateFrom} themeColor="teal" allowClear={false} className="w-44" />
+                      <DatePicker value={dateFrom} onChange={setDateFrom} themeColor={themeConfig?.color || 'teal'} allowClear={false} size="field" className="w-44" />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
                         To Date
                       </label>
-                      <DatePicker value={dateTo} onChange={setDateTo} themeColor="teal" allowClear={false} className="w-44" />
+                      <DatePicker value={dateTo} onChange={setDateTo} themeColor={themeConfig?.color || 'teal'} allowClear={false} size="field" className="w-44" />
                     </div>
                   </div>
                   {dateFrom && dateTo && dateFrom > dateTo ? (
@@ -1902,15 +1937,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-end gap-4 print:hidden">
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
                         Select Class
                       </label>
                       <div className="relative">
-                        <School className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                        <School className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                         <select
                           value={selectedClassId}
                           onChange={(e) => setSelectedClassId(e.target.value)}
-                          className="pl-9.5 pr-8 py-2 bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition appearance-none cursor-pointer min-w-56"
+                          className="h-[34px] pl-9 pr-8 bg-white hover:border-slate-300 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition appearance-none cursor-pointer min-w-56"
                         >
                           <option value="">All Classes</option>
                           {classes.map((c) => (
@@ -1923,11 +1958,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </div>
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
                         Period
                       </label>
                       <div className="relative">
-                        <CalendarDays className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                        <CalendarDays className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                         <select
                           value={classDateFilter}
                           onChange={(e) =>
@@ -1935,7 +1970,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               e.target.value as 'all' | 'thisMonth' | 'prevMonth'
                             )
                           }
-                          className="pl-9.5 pr-8 py-2 bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition appearance-none cursor-pointer min-w-44"
+                          className="h-[34px] pl-9 pr-8 bg-white hover:border-slate-300 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition appearance-none cursor-pointer min-w-44"
                         >
                           <option value="all">All Time</option>
                           <option value="thisMonth">This Month</option>
@@ -1960,12 +1995,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               {feeReportTab === 'studentWise' && (
                 <div className="space-y-5">
                   <div className="print:hidden">
-                    <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
                       Search Student
                     </label>
                     <div className="relative w-full md:w-96">
                       <div className="relative">
-                        <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
                           type="text"
                           placeholder="Search Reg #, Name, Class..."
@@ -1975,7 +2010,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             setIsStudentDropdownOpen(true);
                           }}
                           onFocus={() => setIsStudentDropdownOpen(true)}
-                          className="w-full pl-9.5 pr-8 py-2 bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition"
+                          className="w-full h-[34px] pl-9 pr-8 bg-white hover:border-slate-300 border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition"
                         />
                         {studentSearch || selectedStudentId ? (
                           <button

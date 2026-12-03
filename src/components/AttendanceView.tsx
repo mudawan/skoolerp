@@ -383,16 +383,16 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
   const themeKey = (themeConfig?.color || 'teal') as keyof typeof THEME_COLOR_PRESETS;
   const preset = THEME_COLOR_PRESETS[themeKey] || THEME_COLOR_PRESETS.teal;
 
-  // Same look as the rest of the app (compare "Register Student" / "Save Family" and their Cancel buttons).
-  const btn = 'inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
-  const primaryBtn = 'inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed hover:brightness-90';
+  // Same look as the rest of the app (uniform 34px control height & rounded-xl font-bold action buttons).
+  const btn = 'inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
+  const primaryBtn = 'inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl text-xs font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed hover:brightness-95 whitespace-nowrap shrink-0';
   const primaryStyle = { background: preset.primaryColor };
-  const fieldWrap = 'flex items-center gap-1.5 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200 text-xs';
-  const fieldLabel = 'text-slate-500 font-semibold text-[11px]';
-  const textInput = 'bg-slate-50 hover:bg-slate-100/60 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition shadow-2xs';
+  const fieldWrap = 'flex items-center gap-1.5 h-[34px] bg-white px-3 rounded-lg border border-slate-200 hover:border-slate-300 text-xs transition';
+  const fieldLabel = 'text-slate-500 font-semibold text-xs';
+  const textInput = 'h-[34px] bg-white border border-slate-200 rounded-lg px-3 text-xs text-slate-900 font-medium hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition';
   const th = 'p-3';
-  const panel = 'bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden';
-  const bar = 'p-4 bg-white border-b border-slate-200/80 flex flex-wrap items-center gap-3';
+  const panel = 'bg-white rounded-2xl border border-slate-200 shadow-xs';
+  const bar = 'px-5 py-4 bg-white border-b border-slate-200/80 flex flex-wrap items-center gap-3';
 
   const classPicker = (
     <div className={fieldWrap}>
@@ -406,9 +406,9 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
     </div>
   );
   const dateField = (value: string, onChange: (v: string) => void, label = 'Date') => (
-    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-semibold">
-      {label}:
-      <DatePicker value={value} onChange={onChange} themeColor={themeKey} allowClear={false} size="sm" className="w-36" maxDate={shiftDay(today, 1)} />
+    <div className="flex items-center gap-2 text-xs text-slate-600 font-semibold">
+      <span>{label}:</span>
+      <DatePicker value={value} onChange={onChange} themeColor={themeKey} allowClear={false} size="field" className="w-40" maxDate={shiftDay(today, 1)} />
     </div>
   );
   const chip = (cls: string, text: string) => (
@@ -422,35 +422,39 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
     const all = (sheet?.students || []) as SheetStudent[];
     return q ? all.filter((st) => `${st.name} ${st.regNo}`.toLowerCase().includes(q)) : all;
   }, [sheet, studentFilter]);
+  const allowedReportTabs = ATTENDANCE_REPORT_TABS.filter((t) => isTabAllowedFor(t, hasPermission, currentUser?.role));
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        <div className="p-6">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
           <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <ClipboardCheck className="w-6 h-6" style={{ color: preset.primaryColor }} />
+            <ClipboardCheck className="w-6 h-6 shrink-0" style={{ color: preset.primaryColor }} />
             {tab === 'mark' && !canMark ? 'View Attendance' : TAB_META[tab].title}
           </h2>
           <p className="text-xs text-slate-500 mt-1">{TAB_META[tab].subtitle}</p>
         </div>
-        {isAttendanceReportTab(section) && ATTENDANCE_REPORT_TABS.filter((t) => isTabAllowedFor(t, hasPermission, currentUser?.role)).length > 1 && (
-          <div className="flex items-center gap-1.5 px-6 pb-3 overflow-x-auto border-t border-slate-100 pt-3">
-            {ATTENDANCE_REPORT_TABS.filter((t) => isTabAllowedFor(t, hasPermission, currentUser?.role)).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => onNavigate(t)}
-                className={`px-3 h-[34px] rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
-                  section === t
-                    ? 'text-white border-transparent shadow-xs'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-                style={section === t ? { background: preset.primaryColor } : undefined}
-              >
-                {ATTENDANCE_REPORT_LABELS[t]}
-              </button>
-            ))}
+        {isAttendanceReportTab(section) && allowedReportTabs.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 shrink-0">
+            {allowedReportTabs.map((t) => {
+              const active = section === t;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => onNavigate(t)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                    active
+                      ? 'bg-white shadow-2xs text-slate-900'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  style={active ? { color: preset.textColor } : undefined}
+                >
+                  {ATTENDANCE_REPORT_LABELS[t]}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -459,7 +463,6 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
 
       {tab === 'mark' && (
         <div className={panel}>
-          <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
           <div className={bar}>
             {classPicker}
             {dateField(date, setDate)}
@@ -470,7 +473,7 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
                   value={studentFilter}
                   onChange={(e) => setStudentFilter(e.target.value)}
                   placeholder="Search student by name or reg #"
-                  className="w-full pl-8 pr-8 py-2 bg-slate-50 hover:bg-slate-100/60 focus:bg-white border border-slate-200 rounded-xl text-xs text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition shadow-2xs"
+                  className="w-full h-[34px] pl-8 pr-8 bg-white border border-slate-200 rounded-lg text-xs text-slate-900 font-medium hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition"
                 />
                 {studentFilter && (
                   <button type="button" onClick={() => setStudentFilter('')} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"><X className="w-3.5 h-3.5" /></button>
@@ -484,7 +487,7 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
                 {chip('bg-amber-50 text-amber-700 border-amber-200', `Late ${counts.Late}`)}
                 {chip('bg-sky-50 text-sky-700 border-sky-200', `Leave ${counts.Leave}`)}
                 {canEditSheet && canManage && sheet.taken && (
-                  <button className={`${btn} text-rose-600`} onClick={() => setClearDayAsk(true)}><Trash2 className="w-3.5 h-3.5" /> Clear this day</button>
+                  <button className={`${btn} text-rose-600 border-rose-200 hover:bg-rose-50`} onClick={() => setClearDayAsk(true)}><Trash2 className="w-3.5 h-3.5" /> Clear this day</button>
                 )}
               </div>
             )}
@@ -589,7 +592,6 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
 
       {tab === 'today' && (
         <div className={panel}>
-          <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
           <div className={bar}>
             {dateField(date, setDate)}
             <button
@@ -601,7 +603,7 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
                 rows: dayData.classes.map((c: any) => ({ className: c.name, students: c.activeStudents, taken: c.taken, present: c.present, late: c.late, absent: c.absent, leave: c.leave })),
               }, pdfContext(), `Daily_Attendance_${dayData.date}.pdf`)}
             >
-              <FileText className="w-3.5 h-3.5" /> Principal's report (PDF)
+              <FileText className="w-3.5 h-3.5 text-slate-500" /> Principal's report (PDF)
             </button>
             {dayData?.closed && chip('bg-slate-100 text-slate-600 border-slate-200', `Closed: ${dayData.closed.name}`)}
           </div>
@@ -642,19 +644,31 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
 
       {tab === 'register' && (
         <div className={panel}>
-          <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
           <div className={`${bar} justify-between`}>
             <div className="flex flex-wrap items-center gap-3">
               {classPicker}
-              <div className="flex rounded-xl border border-slate-200 overflow-hidden text-xs font-bold">
-                {(['month', 'range'] as const).map((m) => (
-                  <button key={m} onClick={() => setRegMode(m)} className={`px-3 py-1.5 cursor-pointer ${regMode === m ? 'text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`} style={regMode === m ? { background: preset.primaryColor } : undefined}>
-                    {m === 'month' ? 'Month' : 'Date range'}
-                  </button>
-                ))}
+              <div className="inline-flex items-center gap-0.5 h-[34px] bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs font-bold">
+                {(['month', 'range'] as const).map((m) => {
+                  const active = regMode === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setRegMode(m)}
+                      className={`h-[28px] px-3 rounded-md transition cursor-pointer whitespace-nowrap ${
+                        active ? 'bg-white shadow-2xs text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      style={active ? { color: preset.textColor } : undefined}
+                    >
+                      {m === 'month' ? 'Month' : 'Date range'}
+                    </button>
+                  );
+                })}
               </div>
               {regMode === 'month' ? (
-                <MonthPicker value={month} onChange={setMonth} themeColor={themeKey} variant="input" idPrefix="attendance-month" />
+                <div className="w-48">
+                  <MonthPicker value={month} onChange={setMonth} themeColor={themeKey} variant="input" size="field" idPrefix="attendance-month" className="w-full" />
+                </div>
               ) : (
                 <>
                   {dateField(regFrom, setRegFrom, 'From')}
@@ -663,9 +677,9 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button className={btn} onClick={copyRegister} disabled={!reg}>{copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} {copied ? 'Copied' : 'Copy'}</button>
-              <button className={btn} onClick={csvRegister} disabled={!reg}><Download className="w-3.5 h-3.5" /> CSV</button>
-              <button className={btn} onClick={pdfRegister} disabled={!reg}><FileText className="w-3.5 h-3.5" /> PDF</button>
+              <button type="button" className={btn} onClick={copyRegister} disabled={!reg}>{copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 text-slate-500" />} <span>{copied ? 'Copied' : 'Copy'}</span></button>
+              <button type="button" className={btn} onClick={csvRegister} disabled={!reg}><Download className="w-3.5 h-3.5 text-slate-500" /> <span>CSV</span></button>
+              <button type="button" className={btn} onClick={pdfRegister} disabled={!reg}><FileText className="w-3.5 h-3.5 text-slate-500" /> <span>PDF</span></button>
             </div>
           </div>
           {regSummary && (
@@ -706,7 +720,6 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
 
       {tab === 'absentees' && (
         <div className={panel}>
-          <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
           <div className={bar}>
             {dateField(from, setFrom, 'From')}
             {dateField(to, setTo, 'To')}
@@ -749,7 +762,6 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
 
       {tab === 'trends' && (
         <div className={panel}>
-          <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
           <div className={bar}>
             <div className={fieldWrap}>
               <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -800,7 +812,6 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
 
       {tab === 'statement' && (
         <div className={panel}>
-          <div className="h-1.5 w-full" style={{ background: `linear-gradient(90deg, ${preset.primaryColor} 0%, ${preset.hoverColor} 100%)` }} />
           <div className={bar}>
             <div className="relative w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -889,11 +900,11 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
         const calCard = 'bg-white rounded-2xl border border-slate-200 shadow-xs';
         const calSectionHead = 'flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3';
         const calField = 'h-[34px] px-3 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-900 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition';
-        const calPrimaryBtn = 'h-[34px] px-4 rounded-lg text-xs font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:brightness-95 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
-        const calSecondaryBtn = 'h-[34px] px-4 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
-        const calDangerBtn = 'h-[34px] px-4 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-xs font-semibold text-rose-600 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
-        const calLockBtn = 'h-[34px] px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
-        const calUnlockBtn = 'h-[34px] px-4 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calPrimaryBtn = 'h-[34px] px-3.5 rounded-xl text-xs font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:brightness-95 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calSecondaryBtn = 'h-[34px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calDangerBtn = 'h-[34px] px-3.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-xs font-bold text-rose-600 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calLockBtn = 'h-[34px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
+        const calUnlockBtn = 'h-[34px] px-3.5 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0';
         const calPill = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold tabular-nums';
 
         return (
@@ -1032,7 +1043,7 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
                         setOffTouched(true);
                         setOffDraft((cur) => (checked ? cur.filter((x) => x !== i) : [...cur, i]));
                       }}
-                      className={`h-[34px] px-3 rounded-lg border text-xs font-bold transition cursor-pointer inline-flex items-center justify-center whitespace-nowrap ${
+                      className={`h-[34px] px-3 rounded-xl border text-xs font-bold transition cursor-pointer inline-flex items-center justify-center whitespace-nowrap ${
                         checked
                           ? 'bg-teal-50 border-teal-500 text-teal-900'
                           : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'
@@ -1253,7 +1264,7 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
                               className={calSecondaryBtn}
                               onClick={() => runCal(() => attendanceApi.addWorkingDay(selDay, dayName), 'Marked as a special working day.')}
                             >
-                              <CalendarDays className="w-3.5 h-3.5" />
+                              <CalendarDays className="w-3.5 h-3.5 text-slate-500" />
                               <span>Open as working day</span>
                             </button>
                           </>

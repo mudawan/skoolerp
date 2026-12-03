@@ -99,29 +99,57 @@ export const WriteOffRegister: React.FC = () => {
     setError('');
   };
 
-  const btn = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50';
+  const btnSecondary = 'inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
+  const btnCsv = 'inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl border border-emerald-200 hover:border-emerald-300 bg-white hover:bg-slate-50 text-xs font-bold text-emerald-700 shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
+  const btnSavePdf = 'inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
+  const btnPrintPdf = 'inline-flex items-center justify-center gap-1.5 h-[34px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
+  const btn = btnSecondary;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-      <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+      <div className="px-5 py-4 bg-white border-b border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
         <div>
-          <h3 className="font-bold text-slate-800 text-xs uppercase tracking-wider">Write-off Register ({rows.length})</h3>
-          <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-slate-600 font-medium">
-            <input type="checkbox" checked={showReversed} onChange={(e) => setShowReversed(e.target.checked)} /> Show reversed
-          </label>
+          <h3 className="text-sm font-bold text-slate-900">Write-off Records ({rows.length})</h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Active written-off total:{' '}
+            <strong className="text-slate-900 font-bold font-mono">{formatCurrency(activeTotal)}</strong>
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button className={btn} onClick={copy} disabled={rows.length === 0}>
-            {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} {copied ? 'Copied' : 'Copy'}
+          <label className="inline-flex items-center gap-2 h-[34px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer select-none transition">
+            <input
+              type="checkbox"
+              checked={showReversed}
+              onChange={(e) => setShowReversed(e.target.checked)}
+              className="rounded text-teal-600 focus:ring-teal-500 cursor-pointer"
+            />
+            <span>Show reversed</span>
+          </label>
+          <button type="button" className={btnSecondary} onClick={copy} disabled={rows.length === 0}>
+            {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4 text-slate-500" />}
+            <span>{copied ? 'Copied!' : 'Copy'}</span>
           </button>
-          <button className={btn} onClick={csv} disabled={rows.length === 0}>
-            <Download className="w-3.5 h-3.5" /> CSV
+          <button type="button" className={btnCsv} onClick={csv} disabled={rows.length === 0}>
+            <Download className="w-4 h-4 text-emerald-600" />
+            <span>Export CSV</span>
           </button>
-          <button className={btn} onClick={() => exportWriteOffRegisterPdf(pdfRows(), ctx(), subtitle, 'Write_off_Register.pdf')} disabled={rows.length === 0}>
-            <FileText className="w-3.5 h-3.5" /> PDF
+          <button
+            type="button"
+            className={btnSavePdf}
+            onClick={() => exportWriteOffRegisterPdf(pdfRows(), ctx(), subtitle, 'Write_off_Register.pdf')}
+            disabled={rows.length === 0}
+          >
+            <FileText className="w-4 h-4 text-teal-400" />
+            <span>Save PDF</span>
           </button>
-          <button className={btn} onClick={() => printWriteOffRegisterPdf(pdfRows(), ctx(), subtitle)} disabled={rows.length === 0}>
-            <Printer className="w-3.5 h-3.5" /> Print
+          <button
+            type="button"
+            className={btnPrintPdf}
+            onClick={() => printWriteOffRegisterPdf(pdfRows(), ctx(), subtitle)}
+            disabled={rows.length === 0}
+          >
+            <Printer className="w-4 h-4 text-white" />
+            <span>Print PDF</span>
           </button>
         </div>
       </div>
