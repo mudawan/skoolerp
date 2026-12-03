@@ -1386,25 +1386,6 @@ export function voucherValuesDiffer(a: FeeVoucher, b: FeeVoucher): boolean {
 }
 
 /** Vouchers of `after` that are new or whose values differ from `before`. */
-/**
- * Deleting a voucher that had absorbed an earlier voucher's balance: those earlier vouchers go back to open
- * (Issued, or Partial when part-paid) with the carry month cleared. Only vouchers carried INTO a deleted month
- * are touched; write-off-closed vouchers are left alone (reverse the write-off instead).
- */
-export function restoreVouchersAbsorbedByDeleted(remaining: FeeVoucher[], deleted: FeeVoucher[]): FeeVoucher[] {
-  const gone = new Set(deleted.map((d) => `${d.studentId}|${d.month}`));
-  return remaining.map((v) => {
-    if (v.status !== 'Carried' || v.writeOffId || !v.carryForwardMonth) return v;
-    if (!gone.has(`${v.studentId}|${v.carryForwardMonth}`)) return v;
-    return {
-      ...v,
-      status: ((v.amountPaid || 0) > 0 ? 'Partial' : 'Issued') as VoucherStatus,
-      carryForwardMonth: undefined,
-      carriedLateFine: undefined,
-    };
-  });
-}
-
 export function getChangedVouchers(before: FeeVoucher[], after: FeeVoucher[]): FeeVoucher[] {
   const prior = new Map(before.map((v) => [v.id, v]));
   return after.filter((v) => {

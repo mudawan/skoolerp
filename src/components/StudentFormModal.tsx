@@ -1,6 +1,7 @@
 import React, { useState, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
+import { regPatterns, regSuggestions, defaultRegNo } from '../utils/regNo';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { Student, StudentDocument, StudentStatus } from '../types';
 import { formatCurrency, calculateAge, normalizeDateToISO, normalizeNationalId, getCurrencyCode } from '../utils/feeMath';
@@ -54,47 +55,11 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   const doc2FileInputRef = useRef<HTMLInputElement>(null);
   const doc3FileInputRef = useRef<HTMLInputElement>(null);
 
-  // Both "Last used" and "Suggested" come from the highest-numbered Reg #
-  type ParsedRegNo = { prefix: string; num: number; width: number; padded: boolean; raw: string };
-  const parseRegNo = (regNo?: string): ParsedRegNo | null => {
-    if (!regNo) return null;
-    const m = regNo.trim().match(/^(.*?)(\d+)$/);
-    if (!m) return null;
-    return {
-      prefix: m[1],
-      num: parseInt(m[2], 10),
-      width: m[2].length,
-      padded: m[2].length > 1 && m[2][0] === '0',
-      raw: regNo.trim(),
-    };
-  };
-
-  const highestNumberedReg = useMemo(() => {
-    let best: ParsedRegNo | null = null;
-    for (const s of students || []) {
-      const parsed = parseRegNo(s.regNo);
-      if (parsed && (!best || parsed.num > best.num)) {
-        best = parsed;
-      }
-    }
-    return best;
-  }, [students]);
-
-  const lastUsedRegNo = useMemo(() => {
-    return highestNumberedReg ? highestNumberedReg.raw : 'None';
-  }, [highestNumberedReg]);
-
-  const computeNextRegNo = () => {
-    if (!highestNumberedReg) return 'REG-1001';
-    const next = highestNumberedReg.padded
-      ? String(highestNumberedReg.num + 1).padStart(highestNumberedReg.width, '0')
-      : String(highestNumberedReg.num + 1);
-    return `${highestNumberedReg.prefix}${next}`;
-  };
-
-  const suggestedRegNo = useMemo(() => {
-    return computeNextRegNo();
-  }, [highestNumberedReg]);
+  // Reg # patterns (plain numbers, BISE-M-..., etc.) are numbered separately; see utils/regNo.ts.
+  const regPatternList = useMemo(() => regPatterns((students || []).map((st) => st.regNo)), [students]);
+  const computeNextRegNo = () => defaultRegNo(regPatternList);
+  // Until the operator types in the Reg # box, every pattern's suggestion is shown.
+  const [regTouched, setRegTouched] = useState(false);
 
   const [formData, setFormData] = useState({
     // 1. Basic Information
@@ -184,14 +149,42 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     return directFamily || null;
   };
 
+  /**
+   * The name already on record for a National ID, so the same person is always spelled the same way.
+   * Looks at the family head (father) first, then at other students' parent fields.
+   */
+  const knownParentName = (role: 'father' | 'mother', nationalIdInput: string): string | null => {
+    const norm = normalizeNationalId(nationalIdInput);
+    if (norm.length < 5) return null;
+    if (role === 'father') {
+      const fam = findMatchingFamily(nationalIdInput);
+      if (fam?.headName?.trim()) return fam.headName.trim();
+    }
+    for (const st of students || []) {
+      const id = role === 'father' ? st.fatherNationalId : st.motherNationalId;
+      const nm = role === 'father' ? st.fatherName : st.motherName;
+      if (nm?.trim() && normalizeNationalId(id) === norm) return nm.trim();
+    }
+    return null;
+  };
+  const [nameFromRecord, setNameFromRecord] = useState<{ father: boolean; mother: boolean }>({ father: false, mother: false });
+
+  const handleMotherNationalIdChange = (nationalIdValue: string) => {
+    const known = knownParentName('mother', nationalIdValue);
+    setFormData((prev) => ({ ...prev, motherNationalId: nationalIdValue, ...(known ? { motherName: known } : {}) }));
+    setNameFromRecord((p) => ({ ...p, mother: !!known }));
+  };
+
   const handleFatherNationalIdChange = (nationalIdValue: string) => {
     const match = findMatchingFamily(nationalIdValue);
+    const knownFather = knownParentName('father', nationalIdValue);
+    setNameFromRecord((p) => ({ ...p, father: !!knownFather }));
     if (match) {
       setFormData((prev) => ({
         ...prev,
         fatherNationalId: nationalIdValue,
         familyId: match.id,
-        fatherName: prev.fatherName.trim() ? prev.fatherName : match.headName,
+        fatherName: knownFather || prev.fatherName,
         fatherPhone: prev.fatherPhone.trim() ? prev.fatherPhone : (match.contactPhone || ''),
       }));
       setIsAutoPopulatedFamily(true);
@@ -200,10 +193,11 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       setFormData((prev) => {
         // Registering: a new ID with no family means a new family is made on save.
         // Editing: the student stays put until the operator answers the prompt on save.
+        const withName = knownFather ? { fatherName: knownFather } : {};
         if (isAutoPopulatedFamily && !isEdit) {
-          return { ...prev, fatherNationalId: nationalIdValue, familyId: '' };
+          return { ...prev, fatherNationalId: nationalIdValue, familyId: '', ...withName };
         }
-        return { ...prev, fatherNationalId: nationalIdValue };
+        return { ...prev, fatherNationalId: nationalIdValue, ...withName };
       });
       if (isAutoPopulatedFamily) {
         setIsAutoPopulatedFamily(false);
@@ -538,7 +532,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                       placeholder="Paste image link, e.g. https://.../photo.jpg"
                       value={formData.photoUrl}
                       onChange={(e) => setFormData({ ...formData, photoUrl: e.target.value })}
-                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-2 focus:ring-teal-500/20"
+                      className="w-full h-[34px] px-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-2 focus:ring-teal-500/20"
                     />
                   </div>
                 )}
@@ -556,7 +550,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="Student Name"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
 
@@ -571,8 +565,8 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   disabled={isEdit}
                   placeholder="e.g. 1001"
                   value={formData.regNo}
-                  onChange={(e) => setFormData({ ...formData, regNo: e.target.value })}
-                  className={`w-full p-2 rounded-lg font-mono font-bold ${
+                  onChange={(e) => { setRegTouched(true); setFormData({ ...formData, regNo: e.target.value }); }}
+                  className={`w-full h-[34px] px-2 rounded-lg font-mono font-bold ${
                     isEdit
                       ? 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
                       : isDuplicateRegNo
@@ -580,21 +574,30 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                       : 'bg-white border border-slate-200 text-slate-900 focus:ring-2 focus:ring-teal-500/20'
                   }`}
                 />
-                {!isEdit && (
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <span className="text-[10px] text-slate-600 font-semibold bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 whitespace-nowrap">
-                      Last used: {lastUsedRegNo}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setFormData((prev) => ({ ...prev, regNo: suggestedRegNo }))}
-                      title="Click to apply suggested Reg #"
-                      className="text-[10px] text-teal-700 font-semibold bg-teal-50 hover:bg-teal-100 px-1.5 py-0.5 rounded border border-teal-200 whitespace-nowrap truncate cursor-pointer transition"
-                    >
-                      Suggested: {suggestedRegNo}
-                    </button>
-                  </div>
-                )}
+                {!isEdit && (() => {
+                  const shown = regSuggestions(regPatternList, regTouched ? formData.regNo : '');
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {shown.length === 1 && (
+                        <span className="text-[10px] text-slate-600 font-semibold bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 whitespace-nowrap">
+                          Last used: {shown[0].last}
+                        </span>
+                      )}
+                      {shown.length > 0 && <span className="text-[10px] text-slate-500 font-semibold">Suggested:</span>}
+                      {shown.map((pt) => (
+                        <button
+                          key={pt.prefix.toLowerCase()}
+                          type="button"
+                          onClick={() => setFormData((prev) => ({ ...prev, regNo: pt.next }))}
+                          title="Click to apply suggested Reg #"
+                          className="text-[10px] text-teal-700 font-semibold bg-teal-50 hover:bg-teal-100 px-1.5 py-0.5 rounded border border-teal-200 whitespace-nowrap truncate cursor-pointer transition"
+                        >
+                          {pt.next}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {isDuplicateRegNo && !isEdit && (
                   <p className="text-[11px] text-rose-600 font-semibold mt-1">
                     Duplicate ID! Already in use.
@@ -608,6 +611,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   Date of Admission *
                 </label>
                 <DatePicker
+                  size="field"
                   value={formData.admissionDate}
                   required
                   themeColor={themeConfig?.color || 'teal'}
@@ -630,6 +634,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   First Fee Billing Month *
                 </label>
                 <MonthPicker
+                  size="field"
                   value={formData.firstBillingMonth}
                   onChange={(newMonth) => setFormData({ ...formData, firstBillingMonth: newMonth })}
                   themeColor={themeConfig?.color || 'teal'}
@@ -649,6 +654,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Attendance Starts From</label>
                 <DatePicker
+                  size="field"
                   value={formData.attendanceStartDate}
                   themeColor={themeConfig?.color || 'teal'}
                   onChange={(v) => setFormData((prev) => ({ ...prev, attendanceStartDate: v || '' }))}
@@ -657,9 +663,6 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   allowClear
                   className="w-full"
                 />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Optional. Attendance is counted from this day (never before the school's attendance start date)
-                </p>
               </div>
 
               {/* Class */}
@@ -669,7 +672,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   required
                   value={formData.classId}
                   onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold text-slate-900"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold text-slate-900"
                 >
                   <option value="" disabled>
                     -- Select Class --
@@ -697,7 +700,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   onChange={(e) =>
                     setFormData({ ...formData, monthlyDiscount: Number(e.target.value) })
                   }
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-bold text-emerald-700"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-bold text-emerald-700"
                 />
               </div>
 
@@ -711,7 +714,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="e.g. +1 555 010 1234"
                   value={formData.mobileNumber}
                   onChange={(e) => setFormData({ ...formData, mobileNumber: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
 
@@ -721,7 +724,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 <select
                   value={formData.status}
                   onChange={(e) => setFormData({ ...formData, status: e.target.value as StudentStatus })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold"
                 >
                   <option value="Active">Active</option>
                   <option value="Withdrawn">Withdrawn</option>
@@ -762,6 +765,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Date of Birth</label>
                 <DatePicker
+                  size="field"
                   value={formData.dob}
                   minYear={1960}
                   maxYear={new Date().getFullYear()}
@@ -786,7 +790,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   onChange={(e) =>
                     setFormData({ ...formData, gender: e.target.value as 'Male' | 'Female' })
                   }
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold"
                 >
                   <option value="Male">Male</option>
                   <option value="Female">Female</option>
@@ -803,7 +807,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="e.g. ID-123456"
                   value={formData.studentNationalId}
                   onChange={(e) => setFormData({ ...formData, studentNationalId: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
 
@@ -827,7 +831,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                     setIsAutoPopulatedFamily(false);
                     setMatchedFamilyInfo(null);
                   }}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold text-slate-900"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20 font-semibold text-slate-900"
                 >
                   {!formData.familyId && <option value="">Automatic (by Father National ID)</option>}
                   {families.map((f) => (
@@ -852,7 +856,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="e.g. House #, Street XX, City"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
             </div>
@@ -871,19 +875,6 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {/* Father Name */}
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Father Name *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Father Name "
-                  value={formData.fatherName}
-                  onChange={(e) => setFormData({ ...formData, fatherName: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                />
-              </div>
-
               {/* Father's National ID */}
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Father’s National ID *</label>
@@ -893,9 +884,25 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="e.g. ID-123456"
                   value={formData.fatherNationalId}
                   onChange={(e) => handleFatherNationalIdChange(e.target.value)}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
-                <p className="text-[10px] text-slate-400 mt-1">Auto-links family by National ID if matched</p>
+                
+              </div>
+
+              {/* Father Name */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Father Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Father Name "
+                  value={formData.fatherName}
+                  onChange={(e) => setFormData({ ...formData, fatherName: e.target.value })}
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                />
+                {nameFromRecord.father && (
+                  <p className="text-[10px] text-teal-700 font-semibold flex items-center gap-1 mt-1"><Sparkles className="w-3 h-3 shrink-0" />Filled from the existing record</p>
+                )}
               </div>
 
               {/* Mobile No */}
@@ -907,7 +914,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="+1 555 010 1234"
                   value={formData.fatherPhone}
                   onChange={(e) => setFormData({ ...formData, fatherPhone: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
             </div>
@@ -926,6 +933,18 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Mother's National ID */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Mother’s National ID</label>
+                <input
+                  type="text"
+                  placeholder="e.g. ID-123456"
+                  value={formData.motherNationalId}
+                  onChange={(e) => handleMotherNationalIdChange(e.target.value)}
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                />
+              </div>
+
               {/* Mother Name */}
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Mother Name</label>
@@ -934,20 +953,11 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="Mother Name"
                   value={formData.motherName}
                   onChange={(e) => setFormData({ ...formData, motherName: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
-              </div>
-
-              {/* Mother's National ID */}
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Mother’s National ID</label>
-                <input
-                  type="text"
-                  placeholder="e.g. ID-123456"
-                  value={formData.motherNationalId}
-                  onChange={(e) => setFormData({ ...formData, motherNationalId: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                />
+                {nameFromRecord.mother && (
+                  <p className="text-[10px] text-teal-700 font-semibold flex items-center gap-1 mt-1"><Sparkles className="w-3 h-3 shrink-0" />Filled from the existing record</p>
+                )}
               </div>
 
               {/* Mobile No */}
@@ -958,7 +968,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                   placeholder="+1 555 010 1234"
                   value={formData.motherPhone}
                   onChange={(e) => setFormData({ ...formData, motherPhone: e.target.value })}
-                  className="w-full p-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
             </div>
@@ -995,7 +1005,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                     placeholder="e.g. Birth Certificate / Student ID"
                     value={formData.document1?.name || ''}
                     onChange={(e) => handleDocumentNameChange('document1', e.target.value)}
-                    className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium focus:ring-1 focus:ring-teal-500"
+                    className="w-full h-[34px] px-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-1 focus:ring-teal-500"
                   />
                 </div>
 
@@ -1078,7 +1088,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                     placeholder="e.g. Leaving Certificate"
                     value={formData.document2?.name || ''}
                     onChange={(e) => handleDocumentNameChange('document2', e.target.value)}
-                    className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium focus:ring-1 focus:ring-teal-500"
+                    className="w-full h-[34px] px-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-1 focus:ring-teal-500"
                   />
                 </div>
 
@@ -1161,7 +1171,7 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                     placeholder="e.g. National ID Copy / Other"
                     value={formData.document3?.name || ''}
                     onChange={(e) => handleDocumentNameChange('document3', e.target.value)}
-                    className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-medium focus:ring-1 focus:ring-teal-500"
+                    className="w-full h-[34px] px-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:ring-1 focus:ring-teal-500"
                   />
                 </div>
 

@@ -118,9 +118,9 @@ export const FamiliesView: React.FC = () => {
       const matchesSearch =
         !search ||
         (f.memberStudentIds || []).some((id) => (nameById.get(id) || '').includes(search)) ||
-        f.headName.toLowerCase().includes(search) ||
-        f.familyNo.toLowerCase().includes(search) ||
-        f.contactPhone.includes(searchTerm.trim()) ||
+        (f.headName || '').toLowerCase().includes(search) ||
+        (f.familyNo || '').toLowerCase().includes(search) ||
+        (f.contactPhone || '').includes(searchTerm.trim()) ||
         (f.fatherNationalId || '').toLowerCase().includes(search) ||
         (f.address && f.address.toLowerCase().includes(search));
 
@@ -141,16 +141,16 @@ export const FamiliesView: React.FC = () => {
       let cmp = 0;
       switch (sortField) {
         case 'familyNo':
-          cmp = a.familyNo.localeCompare(b.familyNo, undefined, {
+          cmp = (a.familyNo || '').localeCompare(b.familyNo || '', undefined, {
             numeric: true,
             sensitivity: 'base',
           });
           break;
         case 'headName':
-          cmp = a.headName.localeCompare(b.headName, undefined, { sensitivity: 'base' });
+          cmp = (a.headName || '').localeCompare(b.headName || '', undefined, { sensitivity: 'base' });
           break;
         case 'phone':
-          cmp = a.contactPhone.localeCompare(b.contactPhone);
+          cmp = (a.contactPhone || '').localeCompare(b.contactPhone || '');
           break;
         case 'members':
           cmp = (a.memberStudentIds?.length || 0) - (b.memberStudentIds?.length || 0);
@@ -361,8 +361,8 @@ export const FamiliesView: React.FC = () => {
 
       return [
         `"${f.familyNo}"`,
-        `"${f.headName.replace(/"/g, '""')}"`,
-        `"${f.contactPhone.replace(/"/g, '""')}"`,
+        `"${(f.headName || '').replace(/"/g, '""')}"`,
+        `"${(f.contactPhone || '').replace(/"/g, '""')}"`,
         `"${(f.address || '').replace(/"/g, '""')}"`,
         f.memberStudentIds.length,
         activeCount,
@@ -1164,7 +1164,7 @@ export const FamiliesView: React.FC = () => {
             (s.fatherNationalId && s.fatherNationalId.includes(term)) ||
             (s.mobileNumber && s.mobileNumber.includes(term)) ||
             (cls && cls.name.toLowerCase().includes(term)) ||
-            (otherFam && otherFam.familyNo.toLowerCase().includes(term))
+            (otherFam && (otherFam.familyNo || '').toLowerCase().includes(term))
           );
         });
 

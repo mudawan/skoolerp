@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getStudentArrears, applyUndoCarryForward, restoreVouchersAbsorbedByDeleted, recalculateVoucherChain } from '../../src/utils/feeMath';
+import { getStudentArrears, applyUndoCarryForward, recalculateVoucherChain } from '../../src/utils/feeMath';
 import { planWriteOff, planReverseWriteOff } from '../../src/utils/writeOff';
 
 const mk = (id: string, month: string, net: number, paid: number, status: string, extra: any = {}) =>
@@ -62,16 +62,13 @@ test('a written-off voucher cannot be un-carried from the voucher screen', () =>
   assert.equal(r.ok, false);
 });
 
-test('deleting a voucher restores the vouchers carried into its month (not write-off ones)', () => {
-  const aug = mk('aug', '2026-08', 3000, 1000, 'Carried', { carryForwardMonth: '2026-11', carriedLateFine: 50 });
-  const sep = mk('sep', '2026-09', 3000, 0, 'Carried', { carryForwardMonth: '2026-10' });
-  const wo = mk('jul', '2026-07', 900, 0, 'Carried', { carryForwardMonth: '2026-11', writeOffId: 'wo1' });
-  const out = restoreVouchersAbsorbedByDeleted([aug, sep, wo], [mk('nov', '2026-11', 1, 0, 'Issued')]);
-  assert.equal(out[0].status, 'Partial');
-  assert.equal(out[0].carryForwardMonth, undefined);
-  assert.equal(out[0].carriedLateFine, undefined);
-  assert.equal(out[1], sep);
-  assert.equal(out[2], wo);
+test('a voucher carried into a deleted month stays Carried and its balance is still owed (waiting for regeneration)', () => {
+  const nov = mk('nov', '2026-11', 2500, 0, 'Carried', { carryForwardMonth: '2026-12' });
+  // December voucher deleted: nothing rewrites November; with no December voucher the balance is still outstanding.
+  const arrears = getStudentArrears([nov], 's1');
+  assert.equal(nov.status, 'Carried');
+  assert.equal(nov.carryForwardMonth, '2026-12');
+  assert.equal(arrears.outstanding, 2500);
 });
 
 test('chain recalculation re-points a dangling Carried voucher at the voucher that absorbs it', () => {

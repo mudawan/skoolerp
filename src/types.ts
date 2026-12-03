@@ -357,6 +357,8 @@ export interface MonthClosureStatus {
   uncarriedUnpaidCount: number;
   paidCount: number;
   carriedCount: number;
+  /** Vouchers closed by a write-off (counted separately, never as carried forward). */
+  writtenOffCount: number;
   reversedCount: number;
 }
 

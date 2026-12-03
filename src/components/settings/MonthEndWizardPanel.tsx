@@ -143,7 +143,8 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
       (v) => v.status === 'Paid' || (v.netDue <= 0 && v.status !== 'Carried')
     ).length;
     const partialCount = monthVouchers.filter((v) => v.status === 'Partial').length;
-    const carriedCount = monthVouchers.filter((v) => v.status === 'Carried').length;
+    const carriedCount = monthVouchers.filter((v) => v.status === 'Carried' && !v.writeOffId).length;
+    const writtenOffCount = monthVouchers.filter((v) => v.status === 'Carried' && !!v.writeOffId).length;
     const zeroDueCount = monthVouchers.filter((v) => v.netDue <= 0).length;
 
     const collectionRate = totalNetDue > 0 ? Math.round((totalCollected / totalNetDue) * 100) : 100;
@@ -172,6 +173,7 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
       paidCount,
       partialCount,
       carriedCount,
+      writtenOffCount,
       zeroDueCount,
       collectionRate,
       modeBreakdown,
@@ -1324,7 +1326,10 @@ export const MonthEndWizardPanel: React.FC<MonthEndWizardPanelProps> = ({
                   <span className="text-base font-black text-slate-900 mt-0.5 block">
                     {financialSummary.carriedCount} Vouchers Transferred
                   </span>
-                  <span className="text-[11px] text-slate-500">Transferred to {formatMonthName(nextMonthStr)}</span>
+                  <span className="text-[11px] text-slate-500">
+                    Transferred to {formatMonthName(nextMonthStr)}
+                    {financialSummary.writtenOffCount > 0 ? ` · plus ${financialSummary.writtenOffCount} written off` : ''}
+                  </span>
                 </div>
                 <div>
                   <span className="text-slate-500 font-bold block">Zero-Due Waivers:</span>

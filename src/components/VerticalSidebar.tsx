@@ -1,5 +1,6 @@
 import { isTabAllowedFor } from '../utils/tabAccess';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { ATTENDANCE_REPORT_TABS, attendanceReportsTarget } from '../utils/attendanceNav';
 import { ActiveTab } from '../types';
 import { useApp } from '../context/AppContext';
 import { getMonthPickerWindow, mergeWithDataMonths } from '../utils/feeMath';
@@ -40,17 +41,23 @@ import {
   Sliders,
   Printer,
   Calculator,
+  ChevronDown,
   UserCheck,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
 
+export type ReportKind = 'feeCollection' | 'studentLedger' | 'outstanding' | 'writeOffs';
+
 interface VerticalSidebarProps {
   activeTab: ActiveTab;
   setActiveTab: (tab: ActiveTab) => void;
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
+  /** Currently selected Financial Reports sub-report (drives the highlighted sidebar sub-item). */
+  reportType?: ReportKind;
+  onSelectReport?: (type: ReportKind) => void;
 }
 
 export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
@@ -58,6 +65,8 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
   setActiveTab,
   mobileOpen,
   setMobileOpen,
+  reportType,
+  onSelectReport,
 }) => {
   useEscapeKey(() => setMobileOpen(false), mobileOpen);
   const {
@@ -123,6 +132,10 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
     label: string;
     icon: React.FC<{ className?: string }>;
     badge?: number | string;
+    /** Financial Reports sub-report this item opens (id stays 'reports'). */
+    reportType?: ReportKind;
+    /** Other pages that keep this item highlighted (several pages share one sidebar entry). */
+    alsoActive?: ActiveTab[];
   }
 
   interface NavSectionDef {
@@ -174,11 +187,7 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
       label: 'Attendance',
       items: [
         { id: 'attendance', label: 'Take Attendance', icon: ClipboardCheck },
-        { id: 'attendanceDay', label: 'Day Overview', icon: ListChecks },
-        { id: 'attendanceRegister', label: 'Attendance Register', icon: Table },
-        { id: 'attendanceAbsentees', label: 'Frequent Absentees', icon: UserX },
-        { id: 'attendanceTrends', label: 'Trends', icon: TrendingUp },
-        { id: 'attendanceStatement', label: 'Student Statement', icon: FileText },
+        { id: 'attendanceRegister', label: 'Attendance Reports', icon: Table, alsoActive: ATTENDANCE_REPORT_TABS },
         { id: 'attendanceCalendar', label: 'Attendance Calendar', icon: CalendarDays },
       ],
     },
@@ -190,6 +199,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'vouchers',
           label: 'Fee Vouchers',
           icon: FileText,
+        },
+        {
+          id: 'templates',
+          label: 'Fee Templates',
+          icon: FileSpreadsheet,
         },
         {
           id: 'collections',
@@ -215,50 +229,18 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
       ],
     },
     {
-      id: 'voucher_config',
-      label: 'Voucher Parameters & Settings',
+      id: 'financial_reports',
+      label: 'Financial Reports',
       items: [
-        {
-          id: 'voucherLayout',
-          label: 'Voucher Print Layout',
-          icon: Printer,
-        },
-        {
-          id: 'feeDefaults',
-          label: 'Fee Calculation Settings',
-          icon: Calculator,
-        },
-        {
-          id: 'voucherRules',
-          label: 'Voucher Rules',
-          icon: Sliders,
-        },
-        {
-          id: 'templates',
-          label: 'Fee Templates',
-          icon: FileSpreadsheet,
-        },
-      ],
-    },
-    {
-      id: 'reports_audit',
-      label: 'Reports & Governance',
-      items: [
-        {
-          id: 'reports',
-          label: 'Financial Reports',
-          icon: BarChart3,
-        },
-        {
-          id: 'audit',
-          label: 'Audit Trail',
-          icon: History,
-        },
+        { id: 'reports', label: 'Fee Collection', icon: BarChart3, reportType: 'feeCollection' },
+        { id: 'reports', label: 'Student Ledger', icon: History, reportType: 'studentLedger' },
+        { id: 'reports', label: 'Outstanding Arrears', icon: Users, reportType: 'outstanding' },
+        { id: 'reports', label: 'Write-offs', icon: FileText, reportType: 'writeOffs' },
       ],
     },
     {
       id: 'system',
-      label: 'Administration & Settings',
+      label: 'Administration',
       items: [
         {
           id: 'profile',
@@ -294,6 +276,32 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           label: 'Data Maintenance',
           icon: Wrench,
         },
+        {
+          id: 'audit',
+          label: 'Audit Trail',
+          icon: History,
+        },
+      ],
+    },
+    {
+      id: 'voucher_config',
+      label: 'Voucher Settings',
+      items: [
+        {
+          id: 'voucherLayout',
+          label: 'Voucher Print Layout',
+          icon: Printer,
+        },
+        {
+          id: 'feeDefaults',
+          label: 'Fee Calculation Settings',
+          icon: Calculator,
+        },
+        {
+          id: 'voucherRules',
+          label: 'Voucher Rules',
+          icon: Sliders,
+        },
       ],
     },
   ];
@@ -301,9 +309,45 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
   const visibleSections = navSections
     .map((section) => ({
       ...section,
-      items: section.items.filter((item) => isTabAllowedFor(item.id, hasPermission, currentUser?.role)),
+      items: section.items.filter((item) =>
+        [item.id, ...(item.alsoActive || [])].some((t) => isTabAllowedFor(t, hasPermission, currentUser?.role))
+      ),
     }))
     .filter((section) => section.items.length > 0);
+
+  // Collapsible groups: remembered per browser; opening a page re-opens its group.
+  const isItemActive = (item: NavItemDef) =>
+    item.reportType
+      ? activeTab === 'reports' && (reportType || 'feeCollection') === item.reportType
+      : activeTab === item.id || !!item.alsoActive?.includes(activeTab) || (activeTab === 'settings' && item.id === 'profile');
+
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('sidebar.collapsedGroups') || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
+  const saveCollapsed = (next: Record<string, boolean>) => {
+    try { localStorage.setItem('sidebar.collapsedGroups', JSON.stringify(next)); } catch { /* ignore */ }
+  };
+  const toggleGroup = (id: string) =>
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      saveCollapsed(next);
+      return next;
+    });
+  useEffect(() => {
+    const holder = visibleSections.find((sec) => sec.items.some(isItemActive));
+    if (holder && collapsedGroups[holder.id]) {
+      setCollapsedGroups((prev) => {
+        const next = { ...prev, [holder.id]: false };
+        saveCollapsed(next);
+        return next;
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, reportType]);
 
   const handleNavClick = (tabId: ActiveTab) => {
     setActiveTab(tabId);
@@ -472,23 +516,40 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
         )}
 
         {/* Navigation Items Links with Group Boundaries */}
-        <nav className="flex-1 overflow-y-auto p-3 space-y-4 sidebar-scrollbar">
+        <nav className="flex-1 overflow-y-auto p-3 space-y-3 sidebar-scrollbar">
           {visibleSections.map((section, sIdx) => {
             const isCollapsed = isSidebarCollapsed && !mobileOpen;
+            const groupHasActive = section.items.some(isItemActive);
+            const groupCollapsed = !isCollapsed && !!collapsedGroups[section.id];
 
             return (
-              <div key={section.id} className="space-y-1">
-                {/* Section Header (when expanded) or subtle divider (when collapsed) */}
+              <div key={section.id} className="space-y-0.5">
+                {/* Group header (expanded sidebar) or subtle divider (icon-only sidebar) */}
                 {!isCollapsed ? (
-                  <div className="px-2 pt-1 pb-1 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(section.id)}
+                    aria-expanded={!groupCollapsed}
+                    className={`w-full flex items-center gap-1.5 pl-1.5 pr-2 pt-1 pb-1 rounded-md select-none cursor-pointer transition-colors ${
+                      isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        groupCollapsed ? '-rotate-90' : ''
+                      } ${isLight ? 'text-slate-500' : 'text-slate-400'}`}
+                    />
                     <span
-                      className={`text-[10px] font-bold tracking-wider uppercase select-none ${
-                        isLight ? 'text-slate-400' : 'text-slate-400'
+                      className={`text-[11px] font-extrabold tracking-wider uppercase truncate text-left flex-1 ${
+                        isLight ? 'text-slate-700' : 'text-slate-100'
                       }`}
                     >
                       {section.label}
                     </span>
-                  </div>
+                    {groupHasActive && (
+                      <span className={`w-1 h-3.5 rounded-full shrink-0 ${preset.activeNavBg}`} aria-hidden="true" />
+                    )}
+                  </button>
                 ) : (
                   sIdx > 0 && (
                     <div
@@ -499,17 +560,36 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
                   )
                 )}
 
-                {/* Section Items */}
-                <div className="space-y-1">
+                {/* Group items: indented under a thin guide line */}
+                <div
+                  className={`space-y-0.5 ${
+                    isCollapsed
+                      ? ''
+                      : `ml-[13px] pl-2 border-l ${isLight ? 'border-slate-200' : 'border-slate-700/70'} ${
+                          groupCollapsed ? 'hidden' : ''
+                        }`
+                  }`}
+                >
                   {section.items.map((item) => {
                     const Icon = item.icon;
-                    const isActive = activeTab === item.id || (activeTab === 'settings' && item.id === 'profile');
+                    const isActive = isItemActive(item);
 
                     return (
                       <button
-                        key={item.id}
+                        key={`${item.id}-${item.reportType || ''}`}
                         type="button"
-                        onClick={() => handleNavClick(item.id)}
+                        onClick={() => {
+                          if (item.reportType && onSelectReport) {
+                            onSelectReport(item.reportType);
+                            setMobileOpen(false);
+                          } else {
+                            handleNavClick(
+                              item.alsoActive
+                                ? attendanceReportsTarget((t) => isTabAllowedFor(t, hasPermission, currentUser?.role)) || item.id
+                                : item.id
+                            );
+                          }
+                        }}
                         title={isCollapsed ? `${section.label}: ${item.label}` : undefined}
                         className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer group relative ${
                           isActive

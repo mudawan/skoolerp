@@ -5,6 +5,8 @@ import { MonthPicker } from './MonthPicker';
 import { ConfirmModal } from './ConfirmModal';
 import { useApp } from '../context/AppContext';
 import type { ActiveTab } from '../types';
+import { isTabAllowedFor } from '../utils/tabAccess';
+import { ATTENDANCE_REPORT_LABELS, ATTENDANCE_REPORT_TABS, isAttendanceReportTab } from '../utils/attendanceNav';
 import { attendanceApi } from '../services/apiSync';
 import { downloadCsv } from '../utils/csv';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
@@ -73,7 +75,7 @@ const TAB_META: Record<Tab, { title: string; subtitle: string }> = {
 };
 
 export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: ActiveTab) => void }> = ({ section, onNavigate }) => {
-  const { hasPermission, institute, bankAccounts, students, classes, themeConfig } = useApp();
+  const { hasPermission, currentUser, institute, bankAccounts, students, classes, themeConfig } = useApp();
   const canMark = hasPermission('attendance.mark');
   const canReport = hasPermission('attendance.report') || hasPermission('attendance.manage');
   const canManage = hasPermission('attendance.manage');
@@ -432,6 +434,25 @@ export const AttendanceView: React.FC<{ section: ActiveTab; onNavigate: (tab: Ac
           </h2>
           <p className="text-xs text-slate-500 mt-1">{TAB_META[tab].subtitle}</p>
         </div>
+        {isAttendanceReportTab(section) && ATTENDANCE_REPORT_TABS.filter((t) => isTabAllowedFor(t, hasPermission, currentUser?.role)).length > 1 && (
+          <div className="flex items-center gap-1.5 px-6 pb-3 overflow-x-auto border-t border-slate-100 pt-3">
+            {ATTENDANCE_REPORT_TABS.filter((t) => isTabAllowedFor(t, hasPermission, currentUser?.role)).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => onNavigate(t)}
+                className={`px-3 h-[34px] rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
+                  section === t
+                    ? 'text-white border-transparent shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+                style={section === t ? { background: preset.primaryColor } : undefined}
+              >
+                {ATTENDANCE_REPORT_LABELS[t]}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {error && <div className="rounded-xl border border-rose-200 bg-rose-50 text-rose-700 px-4 py-2.5 text-xs font-semibold">{error}</div>}

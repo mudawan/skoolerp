@@ -1414,53 +1414,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </div>
 
-      {/* Primary Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto print:hidden">
-        <button
-          onClick={() => handleTabChange('feeCollection')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-            reportType === 'feeCollection'
-              ? 'bg-teal-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-          }`}
-        >
-          <BarChart3 className="w-4 h-4" />
-          Fee Collection
-        </button>
-        <button
-          onClick={() => handleTabChange('studentLedger')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-            reportType === 'studentLedger'
-              ? 'bg-teal-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-          }`}
-        >
-          <History className="w-4 h-4" />
-          Student Ledger
-        </button>
-        <button
-          onClick={() => handleTabChange('outstanding')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-            reportType === 'outstanding'
-              ? 'bg-teal-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          Outstanding Arrears ({allOutstandingRows.length})
-        </button>
-        <button
-          onClick={() => handleTabChange('writeOffs')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-            reportType === 'writeOffs'
-              ? 'bg-teal-600 text-white shadow-xs'
-              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-          }`}
-        >
-          <FileText className="w-4 h-4" />
-          Write-offs
-        </button>
-      </div>
       <WriteOffModal studentId={writeOffStudentId} onClose={() => setWriteOffStudentId(null)} />
 
       {reportType === 'studentLedger' ? (

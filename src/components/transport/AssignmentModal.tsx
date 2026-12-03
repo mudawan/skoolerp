@@ -168,22 +168,20 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                   type="button"
                   onClick={() => !editingAsgn && setIsStudentComboOpen((prev) => !prev)}
                   disabled={!!editingAsgn}
-                  className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+                  className={`w-full h-[34px] flex items-center justify-between px-2 rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
                     editingAsgn
                       ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
                       : isStudentComboOpen
                       ? 'bg-white border-teal-500 ring-2 ring-teal-500/20 cursor-pointer'
-                      : 'bg-slate-50 border-slate-200 hover:border-slate-300 hover:bg-white cursor-pointer'
+                      : 'bg-white border-slate-200 hover:border-slate-300 cursor-pointer'
                   }`}
                 >
                   {selectedStudent ? (
                     <div className="flex items-center gap-2.5 min-w-0">
                       <StudentAvatar photoUrl={selectedStudent.photoUrl} name={selectedStudent.name} size="xs" />
-                      <div className="min-w-0">
-                        <span className="text-xs font-semibold text-slate-900 block truncate leading-tight">
-                          {selectedStudent.name}
-                        </span>
-                        <span className="text-[11px] text-slate-500 block truncate leading-tight tabular-nums">
+                      <div className="min-w-0 flex items-baseline gap-2">
+                        <span className="text-xs font-semibold text-slate-900 truncate">{selectedStudent.name}</span>
+                        <span className="text-[11px] text-slate-500 truncate tabular-nums">
                           {selectedStudent.regNo}
                           <span aria-hidden="true" className="mx-1 text-slate-300">·</span>
                           {selectedClass?.name || 'Class'}
@@ -219,7 +217,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                           placeholder="Search by name, roll # (e.g. 1001), class..."
                           value={studentSearchQuery}
                           onChange={(e) => setStudentSearchQuery(e.target.value)}
-                          className="w-full h-9 pl-8 pr-8 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
+                          className="w-full h-[34px] pl-8 pr-8 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
                         />
                         {studentSearchQuery && (
                           <button
@@ -332,7 +330,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                   <select
                     value={asgnData.busId}
                     onChange={(e) => setAsgnData({ ...asgnData, busId: e.target.value })}
-                    className="w-full h-10 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 cursor-pointer transition-colors"
+                    className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 cursor-pointer transition-colors"
                   >
                     <option value="" disabled>Select bus…</option>
                     {buses.map((b) => (
@@ -350,7 +348,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                   <select
                     value={asgnData.stopId}
                     onChange={(e) => setAsgnData({ ...asgnData, stopId: e.target.value })}
-                    className="w-full h-10 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 cursor-pointer transition-colors tabular-nums"
+                    className="w-full h-[34px] px-2 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 cursor-pointer transition-colors tabular-nums"
                   >
                     <option value="" disabled>Select stop…</option>
                     {stops.map((sp) => (
@@ -374,7 +372,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                       key={val}
                       type="button"
                       onClick={() => setAsgnData({ ...asgnData, tripType: val })}
-                      className={`h-10 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+                      className={`h-[34px] px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
                         asgnData.tripType === val
                           ? 'bg-teal-50 border-teal-500 text-teal-900 ring-1 ring-teal-500'
                           : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -395,7 +393,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                     Days Availed <span className="text-rose-500">*</span>
                   </label>
 
-                  <div className="h-10 flex items-center bg-slate-50 border border-slate-200 rounded-xl overflow-hidden focus-within:bg-white focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20 transition-colors">
+                  <div className="h-[34px] flex items-center bg-white border border-slate-200 rounded-lg overflow-hidden focus-within:bg-white focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20 transition-colors">
                     <NumericInput
                       aria-label="Days availed"
                       min="0"
@@ -408,7 +406,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                           daysCharged: Math.min(Math.max(Number(e.target.value) || 0, 0), totalDaysInMonth),
                         })
                       }
-                      className="w-full h-full px-3 font-mono tabular-nums font-bold text-xs text-slate-900 bg-transparent focus:outline-none"
+                      className="w-full h-full px-2 font-mono tabular-nums font-bold text-xs text-slate-900 bg-transparent focus:outline-none"
                       placeholder="Days"
                     />
                     <span className="h-full px-2.5 inline-flex items-center text-[11px] font-medium text-slate-500 bg-slate-100/80 border-l border-slate-200 tabular-nums whitespace-nowrap select-none">
@@ -421,7 +419,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                   <label className="block text-xs font-semibold text-slate-800">
                     Discount ({getCurrencyCode()})
                   </label>
-                  <div className="h-10 flex items-center bg-slate-50 border border-slate-200 rounded-xl overflow-hidden focus-within:bg-white focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20 transition-colors">
+                  <div className="h-[34px] flex items-center bg-white border border-slate-200 rounded-lg overflow-hidden focus-within:bg-white focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20 transition-colors">
                     <NumericInput
                       aria-label="Discount amount"
                       min="0"
@@ -433,7 +431,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                           discount: Math.max(0, Number(e.target.value) || 0),
                         })
                       }
-                      className="w-full h-full px-3 font-mono tabular-nums font-bold text-xs text-slate-900 bg-transparent focus:outline-none"
+                      className="w-full h-full px-2 font-mono tabular-nums font-bold text-xs text-slate-900 bg-transparent focus:outline-none"
                       placeholder="0"
                     />
                     <span className="h-full px-2.5 inline-flex items-center text-[11px] font-medium text-slate-500 bg-slate-100/80 border-l border-slate-200 whitespace-nowrap select-none">
@@ -512,14 +510,14 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="h-10 px-4 bg-white hover:bg-slate-50 active:bg-slate-100 border border-slate-200 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-700 transition-colors cursor-pointer shadow-2xs whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                className="h-[34px] px-4 bg-white hover:bg-slate-50 active:bg-slate-100 border border-slate-200 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-700 transition-colors cursor-pointer shadow-2xs whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={missing.length > 0}
-                className="h-10 px-5 bg-teal-600 hover:bg-teal-700 active:bg-teal-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-xl shadow-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                className="h-[34px] px-5 bg-teal-600 hover:bg-teal-700 active:bg-teal-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-xl shadow-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
               >
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{editingAsgn ? 'Update Assignment' : 'Save Assignment'}</span>

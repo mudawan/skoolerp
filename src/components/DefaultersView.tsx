@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { CSV_REG_NO } from '../utils/csvHeaders';
 import { useApp } from '../context/AppContext';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { reconcileMonthVouchers } from '../utils/monthReconcile';
 import { CarryForwardModal } from './vouchers/CarryForwardModal';
 import { FeeVoucher, PaymentTransaction, VoucherItem, ParticularKind } from '../types';
 import { StudentAvatar } from './StudentAvatar';
@@ -359,6 +360,7 @@ export const DefaultersView: React.FC = () => {
   }, !!(inspectVoucher || carryModal || undoCarryModal || bulkUndoModal));
 
   const monthStatus = getMonthClosureStatus(activeMonth);
+  const recon = useMemo(() => reconcileMonthVouchers(vouchers, activeMonth), [vouchers, activeMonth]);
 
   // 1. Defaulter vouchers in active working month (Issued or Partial with netDue > 0 and amountPaid < netDue)
   const defaulterVouchers = useMemo(() => {
@@ -386,7 +388,7 @@ export const DefaultersView: React.FC = () => {
   // 3. Carried vouchers in active working month
   const carriedVouchers = useMemo(() => {
     return vouchers.filter(
-      (v) => v.month === activeMonth && v.status === 'Carried'
+      (v) => v.month === activeMonth && v.status === 'Carried' && !v.writeOffId
     );
   }, [vouchers, activeMonth]);
 
@@ -758,6 +760,10 @@ export const DefaultersView: React.FC = () => {
             <span>Paid / Settled: <strong className="font-bold text-emerald-700">{monthStatus.paidCount}</strong></span>
             <span>&bull;</span>
             <span>Carried Forward: <strong className="font-bold text-amber-700">{monthStatus.carriedCount}</strong></span>
+            <span>&bull;</span>
+            <span>Written Off: <strong className="font-bold text-rose-700">{monthStatus.writtenOffCount}</strong></span>
+            <span>&bull;</span>
+            <span>Open: <strong className="font-bold text-slate-900">{recon.openCount}</strong></span>
           </span>
           {!monthStatus.isClosed && monthStatus.uncarriedUnpaidCount > 0 && (
             <span className="text-[11px] px-2 py-0.5 rounded font-bold bg-amber-100 text-amber-900 border border-amber-200">

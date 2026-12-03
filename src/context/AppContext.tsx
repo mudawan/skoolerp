@@ -61,7 +61,7 @@ import {
   ROLE_PRESET_PERMISSIONS,
   getEffectiveRole,
 } from '../utils/permissions';
-import { sanitizeTemplates, calculateStudentVoucherPreview, computeReissue, ReissuePreview, formatMonthName, getCurrentMonthString, getDaysInMonth, getEffectiveMultiple, getNextMonthString, getPreviousMonthString, roundUpToMultiple, recalculateVoucherChain, reverseCollectionPayments, getChangedVouchers, restoreVouchersAbsorbedByDeleted, getLockedMonthsTouched, formatLockedImpactMessage, VoucherPreviewCalculation, normalizeDateToISO, normalizeNationalId, formatCurrency, DEFAULT_CURRENCY, setActiveCurrency } from '../utils/feeMath';
+import { sanitizeTemplates, calculateStudentVoucherPreview, computeReissue, ReissuePreview, formatMonthName, getCurrentMonthString, getDaysInMonth, getEffectiveMultiple, getNextMonthString, getPreviousMonthString, roundUpToMultiple, recalculateVoucherChain, reverseCollectionPayments, getChangedVouchers, getLockedMonthsTouched, formatLockedImpactMessage, VoucherPreviewCalculation, normalizeDateToISO, normalizeNationalId, formatCurrency, DEFAULT_CURRENCY, setActiveCurrency } from '../utils/feeMath';
 import { reconcileFamiliesAndStudents } from '../utils/familyReconcile';
 import {
   fetchServerState,
@@ -3364,7 +3364,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const paidCount = monthVouchers.filter(
       (v) => v.status === 'Paid' || (v.netDue <= 0 && v.status !== 'Carried')
     ).length;
-    const carriedCount = monthVouchers.filter((v) => v.status === 'Carried').length;
+    const carriedCount = monthVouchers.filter((v) => v.status === 'Carried' && !v.writeOffId).length;
+    const writtenOffCount = monthVouchers.filter((v) => v.status === 'Carried' && !!v.writeOffId).length;
     const reversedCount = vouchers.filter((v) => v.month === month && v.status === 'Reversed').length;
 
     const isLocked = lockedMonths.includes(month);
@@ -3379,6 +3380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       uncarriedUnpaidCount: uncarriedUnpaid.length,
       paidCount,
       carriedCount,
+      writtenOffCount,
       reversedCount,
     };
   };
@@ -4994,10 +4996,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         healFromMonths[v.studentId] = v.month;
       }
     });
-    const baselineRemaining = restoreVouchersAbsorbedByDeleted(
-      vouchers.filter((v) => !idsToDelete.includes(v.id)),
-      vouchers.filter((v) => idsToDelete.includes(v.id))
-    );
+    const baselineRemaining = vouchers.filter((v) => !idsToDelete.includes(v.id));
     const dryRemaining =
       effectiveMode === 'auto-heal'
         ? recalculateVouchersSequence(baselineRemaining, affectedStudentIds, healFromMonths)
@@ -5050,8 +5049,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const withoutDeleted = vouchers.filter((v) => !idsToDelete.includes(v.id));
-    // Earlier vouchers that had been carried into a deleted month become open again.
-    let remainingList = restoreVouchersAbsorbedByDeleted(withoutDeleted, vouchers.filter((v) => idsToDelete.includes(v.id)));
+    // Deleting a voucher leaves every other voucher exactly as it was: an earlier voucher that had been carried
+    // into the deleted month stays "Carried" (waiting for that month's voucher to be generated again).
+    let remainingList = withoutDeleted;
     if (effectiveMode === 'auto-heal') {
       remainingList = recalculateVouchersSequence(remainingList, affectedStudentIds, healFromMonths);
     }
@@ -5143,10 +5143,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         healFromMonths[v.studentId] = v.month;
       }
     });
-    const baselineRemaining = restoreVouchersAbsorbedByDeleted(
-      vouchers.filter((v) => !idsToDelete.includes(v.id)),
-      vouchers.filter((v) => idsToDelete.includes(v.id))
-    );
+    const baselineRemaining = vouchers.filter((v) => !idsToDelete.includes(v.id));
     const dryRemaining =
       effectiveMode === 'auto-heal'
         ? recalculateVouchersSequence(baselineRemaining, affectedStudentIds, healFromMonths)
@@ -5200,8 +5197,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const withoutDeleted = vouchers.filter((v) => !idsToDelete.includes(v.id));
-    // Earlier vouchers that had been carried into a deleted month become open again.
-    let remainingList = restoreVouchersAbsorbedByDeleted(withoutDeleted, vouchers.filter((v) => idsToDelete.includes(v.id)));
+    // Deleting a voucher leaves every other voucher exactly as it was: an earlier voucher that had been carried
+    // into the deleted month stays "Carried" (waiting for that month's voucher to be generated again).
+    let remainingList = withoutDeleted;
     if (effectiveMode === 'auto-heal') {
       remainingList = recalculateVouchersSequence(remainingList, affectedStudentIds, healFromMonths);
     }

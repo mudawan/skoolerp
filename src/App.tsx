@@ -169,6 +169,11 @@ function MainApp() {
         setActiveTab={setActiveTab}
         mobileOpen={mobileSidebarOpen}
         setMobileOpen={setMobileSidebarOpen}
+        reportType={reportType}
+        onSelectReport={(type) => {
+          setReportType(type);
+          setActiveTab('reports');
+        }}
       />
 
       {/* Main Content Container (shifted dynamically based on desktop sidebar collapsed/expanded state) */}
