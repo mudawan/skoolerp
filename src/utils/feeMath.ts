@@ -1945,6 +1945,8 @@ export interface StudentLedgerSummary {
   deposited: number;
   /** Open receivable (what the student owes now). */
   outstanding: number;
+  /** Total of this student's standing write-offs (billed - deposited - writtenOff = outstanding). */
+  writtenOff: number;
   unpaidMonths: number;
   oldestOpenMonth: string;
   cycles: number;
@@ -1957,7 +1959,7 @@ export interface StudentLedgerSummary {
  * Summing only each voucher's new charges (net due - previous balance) makes
  * billed - deposited equal the outstanding amount carried by the latest voucher.
  */
-export function getStudentLedgerSummary(allVouchers: FeeVoucher[], studentId: string, deposited: number, asOf?: string): StudentLedgerSummary {
+export function getStudentLedgerSummary(allVouchers: FeeVoucher[], studentId: string, deposited: number, asOf?: string, writtenOff: number = 0): StudentLedgerSummary {
   const sv = allVouchers
     .filter((v) => v.studentId === studentId && v.status !== 'Reversed')
     .sort((a, b) => a.month.localeCompare(b.month));
@@ -1969,6 +1971,7 @@ export function getStudentLedgerSummary(allVouchers: FeeVoucher[], studentId: st
     openingBalance: opening > 0 ? opening : 0,
     deposited,
     outstanding: arrears.outstanding,
+    writtenOff,
     unpaidMonths: arrears.arrearsMonths.length,
     oldestOpenMonth: arrears.oldestOpenMonth,
     cycles: sv.length,

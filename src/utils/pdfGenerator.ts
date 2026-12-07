@@ -942,7 +942,7 @@ export function generateStudentFeeLedgerDoc(
   const cards = [
     { label: 'TOTAL BILLED', val: formatCurrency(totalBilled), sub: `${entries.length} Cycles`, color: [15, 23, 42] },
     { label: 'TOTAL DEPOSITED', val: formatCurrency(totalDeposited), sub: 'Collected Fee', color: [4, 120, 87] },
-    { label: 'CURRENT BALANCE', val: formatCurrency(totalBalance), sub: totalBalance > 0 ? 'Outstanding' : 'Settled', color: totalBalance > 0 ? [225, 29, 72] : [4, 120, 87] },
+    { label: 'CURRENT BALANCE', val: formatCurrency(totalBalance), sub: totalBalance > 0 ? 'Outstanding' : summary.writtenOff > 0 ? 'Settled (after write-off)' : 'Settled', color: totalBalance > 0 ? [225, 29, 72] : [4, 120, 87] },
     { label: 'RECOVERY RATE', val: `${collectionPct}%`, sub: 'Settlement Ratio', color: [15, 118, 110] },
     {
       label: 'UNPAID MONTHS',
@@ -1143,7 +1143,19 @@ export function generateStudentFeeLedgerDoc(
   doc.setTextColor(totalBalance > 0 ? 225 : 4, totalBalance > 0 ? 29 : 120, totalBalance > 0 ? 72 : 87);
   doc.text(formatCurrency(totalBalance), margin + contentWidth - 2, y + 4.5, { align: 'right' });
 
-  y += 18;
+  y += 7;
+  if (summary.writtenOff > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(146, 64, 14);
+    doc.text(
+      `Billed ${formatCurrency(totalBilled)} - Paid ${formatCurrency(totalDeposited)} - Written off ${formatCurrency(summary.writtenOff)} = Outstanding ${formatCurrency(totalBalance)}`,
+      margin + contentWidth - 2,
+      y + 4.5,
+      { align: 'right' }
+    );
+  }
+  y += 11;
 
   // 7. Signature & Verification Stamps
   if (y > pageHeight - 30) {

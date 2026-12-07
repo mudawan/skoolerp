@@ -8,6 +8,7 @@ import { useEscapeKey } from '../hooks/useEscapeKey';
 import { FeeVoucher, PaymentTransaction, Student, VoucherItem } from '../types';
 import { buildLatestVoucherMap, formatCurrency, formatMonthName, formatStudentAge, calculateAge, getEffectiveMultiple, roundUpToMultiple, getCurrencyCode, getStudentArrears, getStudentLedgerSummary } from '../utils/feeMath';
 import { downloadCsv } from '../utils/csv';
+import { buildLedgerWriteOffLines, ledgerRowStatus, isOpenLedgerStatus, sumWriteOffLines } from '../utils/ledgerWriteOff';
 import { exportStudentFeeLedgerPdf, printStudentFeeLedgerPdf } from '../utils/pdfGenerator';
 import { StudentAvatar } from './StudentAvatar';
 import { PrintVoucherModal } from './PrintVoucherModal';
@@ -103,7 +104,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
   // Filters & Sorting
   type LedgerSortColumn = 'month' | 'voucherNo' | 'collectionDate' | 'txnNo' | 'total' | 'deposit' | 'balance' | 'status' | 'sr';
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Paid' | 'Partial' | 'Unpaid'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Paid' | 'Partial' | 'Unpaid' | 'Written off'>('ALL');
   const [sortColumn, setSortColumn] = useState<LedgerSortColumn>('month');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [tableSearch, setTableSearch] = useState('');
@@ -212,13 +213,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
       const balance = Math.max(0, v.netDue - effectiveDeposit);
       const isPaid = v.status === 'Paid' || (v.netDue > 0 && effectiveDeposit >= v.netDue);
-      const isPartial = v.status === 'Partial' || (effectiveDeposit > 0 && effectiveDeposit < v.netDue);
-      const isUnpaid = !isPaid && !isPartial;
-
-      let effectiveStatus = v.status;
-      if (isPaid) effectiveStatus = 'Paid';
-      else if (isPartial) effectiveStatus = 'Partial';
-      else if (isUnpaid) effectiveStatus = 'Issued';
+      const effectiveStatus = ledgerRowStatus(v, effectiveDeposit);
 
       return {
         voucher: v,
@@ -281,7 +276,8 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       .filter((item) => {
         if (statusFilter === 'Paid') return item.status === 'Paid';
         if (statusFilter === 'Partial') return item.status === 'Partial';
-        if (statusFilter === 'Unpaid') return item.status !== 'Paid';
+        if (statusFilter === 'Unpaid') return isOpenLedgerStatus(item.status);
+        if (statusFilter === 'Written off') return item.status === 'Written off';
         return true;
       })
       .filter((item) => {
@@ -308,16 +304,23 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       }));
   }, [studentVouchers, studentTransactions, sortColumn, sortOrder, statusFilter, tableSearch]);
 
+  // Standing write-offs are ledger lines of their own (amount from the write-off record, not from voucher balances).
+  const allWriteOffLines = useMemo(
+    () => buildLedgerWriteOffLines(writeOffs, selectedStudentId),
+    [writeOffs, selectedStudentId]
+  );
+  const totalWrittenOff = sumWriteOffLines(allWriteOffLines);
+
   // Overall Financial Totals
   const totalDeposited = ledgerEntries.reduce((s, e) => s + e.deposit, 0);
   const summary = useMemo(
-    () => getStudentLedgerSummary(studentVouchers, selectedStudentId, totalDeposited),
-    [studentVouchers, selectedStudentId, totalDeposited]
+    () => getStudentLedgerSummary(studentVouchers, selectedStudentId, totalDeposited, undefined, totalWrittenOff),
+    [studentVouchers, selectedStudentId, totalDeposited, totalWrittenOff]
   );
   const totalBilled = summary.billed;
   const totalBalance = summary.outstanding;
   const recoveryRate = summary.recoveryRate;
-  const unpaidCount = ledgerEntries.filter((e) => e.total > e.deposit).length;
+  const unpaidCount = ledgerEntries.filter((e) => isOpenLedgerStatus(e.status) && e.total > e.deposit).length;
 
   // Overdue months analysis: only open (not yet carried-forward) balances count.
   const studentArrears = useMemo(
@@ -377,12 +380,13 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       return [main, ...subs];
     });
 
-    const titleInfo = `FEE COLLECTIONS LEDGER - ${currentStudent.name} (Reg #: ${currentStudent.regNo}) - Class: ${currentClass?.name || 'N/A'}\nTotal Billed: ${formatCurrency(totalBilled)} | Total Deposited: ${formatCurrency(totalDeposited)} | Outstanding Balance: ${formatCurrency(totalBalance)}\n\n`;
+    const titleInfo = `FEE COLLECTIONS LEDGER - ${currentStudent.name} (Reg #: ${currentStudent.regNo}) - Class: ${currentClass?.name || 'N/A'}\nTotal Billed: ${formatCurrency(totalBilled)} | Total Deposited: ${formatCurrency(totalDeposited)} | Outstanding Balance: ${formatCurrency(totalBalance)}${totalWrittenOff > 0 ? ` | Written off: ${formatCurrency(totalWrittenOff)}` : ''}\n\n`;
 
     const textContent =
       titleInfo +
       [headers.join('\t'), ...rows.map((r) => r.join('\t'))].join('\n') +
-      `\n\tTOTAL\t\t\t\t\t${totalBilled}\t${totalDeposited}\t${totalBalance}\t\t`;
+      `\n\tTOTAL\t\t\t\t\t${totalBilled}\t${totalDeposited}\t${totalBalance}\t\t` +
+      (totalWrittenOff > 0 ? `\n\tBilled - Paid - Written off = Outstanding\t\t\t\t\t${totalBilled} - ${totalDeposited} - ${totalWrittenOff} = ${totalBalance}\t\t\t\t` : '');
 
     navigator.clipboard.writeText(textContent);
     setCopiedToast(true);
@@ -467,6 +471,12 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
       '""',
       '""',
     ]);
+    if (totalWrittenOff > 0) {
+      rows.push([
+        '', '"Billed - Paid - Written off = Outstanding"', '""', '""', '""', '""', '""',
+        totalBilled, totalDeposited, totalBalance, `"Written off ${totalWrittenOff}"`, '""',
+      ]);
+    }
 
     const cleanReg = currentStudent.regNo.replace(/[^a-zA-Z0-9_-]/g, '_');
     downloadCsv(
@@ -1014,7 +1024,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
 
                 {/* Status Filter Buttons */}
                 <div className="inline-flex items-center gap-0.5 h-[34px] bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-xs font-bold">
-                  {(['ALL', 'Paid', 'Partial', 'Unpaid'] as const).map((st) => (
+                  {(['ALL', 'Paid', 'Partial', 'Unpaid', ...(allWriteOffLines.length > 0 ? ['Written off' as const] : [])] as const).map((st) => (
                     <button
                       key={st}
                       type="button"
@@ -1242,7 +1252,7 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                                   : 'bg-rose-100 text-rose-800'
                               }`}
                             >
-                              {entry.voucher.writeOffId && entry.status === 'Carried' ? 'Written off' : entry.status}
+                              {entry.status}
                             </span>
                           </td>
 
@@ -1337,6 +1347,14 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                         {recoveryRate}% Collected
                       </td>
                     </tr>
+                    {totalWrittenOff > 0 && (
+                      <tr>
+                        <td colSpan={10} className="px-3 pb-3 pt-0 text-right text-[11px] font-semibold text-amber-300">
+                          Billed {formatCurrency(totalBilled)} − Paid {formatCurrency(totalDeposited)} − Written off{' '}
+                          {formatCurrency(totalWrittenOff)} = Outstanding {formatCurrency(totalBalance)}
+                        </td>
+                      </tr>
+                    )}
                   </tfoot>
                 )}
               </table>
@@ -1351,7 +1369,10 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
             return (
               <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3 print:break-inside-avoid">
                 <div className="flex items-center justify-between gap-3">
-                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Write-offs ({mine.length})</h4>
+                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-teal-600" />
+                    Write-offs ({mine.length})
+                  </h4>
                   {owing > 0 && hasPermission('fees.writeoff') && (
                     <button
                       onClick={() => setWriteOffTarget(currentStudent.id)}
@@ -1361,17 +1382,38 @@ export const StudentFeeLedger: React.FC<StudentFeeLedgerProps> = ({
                     </button>
                   )}
                 </div>
-                {mine.map((w) => (
-                  <div key={w.id} className={`text-xs border border-slate-100 rounded-lg p-2.5 ${w.reversedAt ? 'text-slate-400' : 'text-slate-700'}`}>
-                    <div className="flex flex-wrap justify-between gap-2">
-                      <span className="font-mono font-bold">{w.writeOffNo}</span>
-                      <span>{w.date}</span>
-                      <span className="font-bold">{formatCurrency(w.amount)}{w.reversedAt ? ' (reversed)' : ''}</span>
-                    </div>
-                    <div className="mt-1">Reason: {w.reason}{w.createdByName ? ` — ${w.createdByName}` : ''}</div>
-                    {w.reversedAt && <div className="mt-0.5">Reversed {w.reversedAt.slice(0, 10)}: {w.reversalReason}</div>}
+                {mine.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {mine.map((w) => (
+                      <div
+                        key={w.id}
+                        className={`p-3.5 bg-slate-50 hover:bg-slate-100/70 border border-slate-200/80 rounded-xl text-xs space-y-2 transition ${w.reversedAt ? 'opacity-70' : ''}`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-bold text-slate-900">{w.writeOffNo}</span>
+                          <span className={`font-bold px-2 py-0.5 rounded text-[10px] ${w.reversedAt ? 'bg-slate-200 text-slate-600' : 'bg-amber-100 text-amber-800'}`}>
+                            {w.reversedAt ? 'Reversed' : 'Written off'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-slate-600">
+                          <span>Date: {w.date}</span>
+                          <span className={`font-bold text-sm ${w.reversedAt ? 'text-slate-400 line-through' : 'text-amber-700'}`}>
+                            {formatCurrency(w.amount)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex items-center justify-between border-t border-slate-200/60 pt-1.5">
+                          <span>{w.reason || '—'}</span>
+                          {w.createdByName && <span>By: {w.createdByName}</span>}
+                        </div>
+                        {w.reversedAt && (
+                          <p className="text-[10px] text-slate-400 italic">
+                            Reversed {w.reversedAt.slice(0, 10)}{w.reversalReason ? `: ${w.reversalReason}` : ''}
+                          </p>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             );
           })()}
