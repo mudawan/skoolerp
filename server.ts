@@ -24,6 +24,7 @@ import { receivePayments } from './server/collections-core';
 import { resolveScannedVoucher } from './server/voucher-scan';
 import { registerBankStatementRoutes } from './server/bank-statements/routes';
 import { returnCreditsOfRemovedPayments } from './server/bank-statements/service';
+import { registerLegacyAttendanceRoutes } from './server/legacy-attendance';
 import { monitorRequests, monitorErrorHandler, registerClientReporting, startMonitoring } from './server/monitor';
 import { hashPassword, verifyPassword } from './src/utils/passwords';
 import { isPermissionAllowed, ALL_PERMISSION_CODES } from './src/utils/permissions';
@@ -3732,6 +3733,9 @@ async function startServer() {
 
   // Errors thrown before any route answered (bad JSON, oversized body): answer in JSON and record them.
   app.use('/api', monitorErrorHandler);
+
+  // Lightweight iOS 9 / Safari 9 compatible Attendance route (/attendance-lite, /legacy)
+  registerLegacyAttendanceRoutes(app);
 
   // --- Vite / Frontend Serving Middleware ---
   if (process.env.NODE_ENV !== 'production') {
