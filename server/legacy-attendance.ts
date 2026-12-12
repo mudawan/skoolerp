@@ -1,7 +1,7 @@
 import type express from 'express';
 import { ATTENDANCE_MARK_WINDOW_DAYS } from '../src/utils/attendance';
 
-function buildLegacyAttendanceHtml(): string {
+export function buildLegacyAttendanceHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1071,9 +1071,16 @@ function buildLegacyAttendanceHtml(): string {
     }
 
     function api(method, url, body, cb) {
+      var finished = false;
+      function done(err, data, status) {
+        if (finished) return;
+        finished = true;
+        cb(err, data, status);
+      }
       var xhr = new XMLHttpRequest();
       xhr.open(method, url, true);
       xhr.withCredentials = true;
+      try { xhr.timeout = 15000; } catch (e) {}
       xhr.setRequestHeader('Accept', 'application/json');
       if (state.token) {
         xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
@@ -1086,6 +1093,12 @@ function buildLegacyAttendanceHtml(): string {
       }
       xhr.onreadystatechange = function () {
         if (xhr.readyState !== 4) return;
+        if (xhr.status === 0) {
+          setTimeout(function () {
+            done({ status: 0, message: 'Network error. Please check your connection to the server.' }, null, 0);
+          }, 50);
+          return;
+        }
         var data = null;
         try {
           data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
@@ -1093,14 +1106,17 @@ function buildLegacyAttendanceHtml(): string {
           data = null;
         }
         if (xhr.status >= 200 && xhr.status < 300) {
-          cb(null, data, xhr.status);
+          done(null, data, xhr.status);
         } else {
           var msg = (data && (data.error || data.message)) || ('Request failed (' + xhr.status + ')');
-          cb({ status: xhr.status, message: msg, code: data && data.code }, data, xhr.status);
+          done({ status: xhr.status, message: msg, code: data && data.code }, data, xhr.status);
         }
       };
       xhr.onerror = function () {
-        cb({ status: 0, message: 'Network error. Please check your connection to the server.' }, null, 0);
+        done({ status: 0, message: 'Network error. Please check your connection to the server.' }, null, 0);
+      };
+      xhr.ontimeout = function () {
+        done({ status: 0, message: 'Server request timed out. Please try again.' }, null, 0);
       };
       xhr.send(body !== null && body !== undefined ? JSON.stringify(body) : null);
     }
@@ -1800,7 +1816,7 @@ function buildLegacyAttendanceHtml(): string {
         card.appendChild(scroll);
       }
 
-      card.appendChild(el('div', 'legend-note', 'P Present, L Late, A Absent, V Leave, H Holiday, W Weekly off, - before the student\'s attendance start. % = (Present + Late) / (Present + Late + Absent).'));
+      card.appendChild(el('div', 'legend-note', "P Present, L Late, A Absent, V Leave, H Holiday, W Weekly off, - before the student's attendance start. % = (Present + Late) / (Present + Late + Absent)."));
       root.appendChild(card);
     }
 
@@ -2201,7 +2217,7 @@ function buildLegacyAttendanceHtml(): string {
     document.getElementById('login-school-code').value = readSchoolCodeCookie();
 
     document.getElementById('login-form').onsubmit = function (e) {
-      e.preventDefault();
+      if (e && e.preventDefault) e.preventDefault();
       showLoginError('');
       showLoginSuccess('');
       var idVal = document.getElementById('login-identifier').value.trim();
@@ -2228,20 +2244,21 @@ function buildLegacyAttendanceHtml(): string {
         }
         enterApp(res.user, res.institution, res.token);
       });
+      return false;
     };
 
     document.getElementById('pw-change-form').onsubmit = function (e) {
-      e.preventDefault();
+      if (e && e.preventDefault) e.preventDefault();
       showLoginError('');
       var p1 = document.getElementById('forced-pw-1').value.trim();
       var p2 = document.getElementById('forced-pw-2').value.trim();
       if (p1.length < 8 || p1.length > 20) {
         showLoginError('Password must be 8 to 20 characters.');
-        return;
+        return false;
       }
       if (p1 !== p2) {
         showLoginError('The two passwords do not match.');
-        return;
+        return false;
       }
       var btn = document.getElementById('pw-save-btn');
       btn.disabled = true;
@@ -2258,6 +2275,7 @@ function buildLegacyAttendanceHtml(): string {
         setForcedPasswordMode(false);
         enterApp(state.user, state.institution, state.token);
       });
+      return false;
     };
 
     document.getElementById('pw-cancel-btn').onclick = function () {
@@ -2273,9 +2291,19 @@ function buildLegacyAttendanceHtml(): string {
     document.getElementById('sidebar-signout-btn').onclick = doLogout;
     document.getElementById('mobile-signout-btn').onclick = doLogout;
 
-    // Boot: check existing session
+    // Boot: check existing session (with safety fallback so the boot screen can never stall)
+    var bootDone = false;
+    var bootFallback = setTimeout(function () {
+      if (bootDone) return;
+      bootDone = true;
+      showScreen('login');
+    }, 16000);
+
     showScreen('boot');
     api('GET', '/api/auth/me', null, function (err, res) {
+      if (bootDone) return;
+      bootDone = true;
+      clearTimeout(bootFallback);
       if (!err && res && res.success && res.user) {
         if (res.user.mustChangePassword) {
           state.user = res.user;

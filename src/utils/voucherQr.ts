@@ -6,11 +6,11 @@ import QRCode from 'qrcode';
  */
 const cache = new Map<string, boolean[][]>();
 
-/** QR modules (true = dark) for a text, error correction M. */
+/** QR modules (true = dark) for a text, error correction H (30% recovery). */
 export function qrModules(text: string): boolean[][] {
   const hit = cache.get(text);
   if (hit) return hit;
-  const qr = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'H' });
   const n = qr.modules.size;
   const rows: boolean[][] = [];
   for (let r = 0; r < n; r++) {

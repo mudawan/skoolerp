@@ -111,3 +111,50 @@ test('collection report PDF has a MODE column and BALANCE AFTER, no TOTAL column
   const noMode = buildFeeCollectionReportDoc(rows.map(({ paymentMode, ...r }: any) => r), context, 'Report').output() as string;
   assert.ok(!noMode.includes('MODE') && noMode.includes('TOTAL'), 'unpaid-voucher lists keep TOTAL and have no mode');
 });
+
+test('voucher QR uses error correction Level H (30% recovery) and avoids the A4 half-fold on all three copies', async () => {
+  const { default: QRCode } = await import('qrcode');
+  const { qrModules } = await import('../../src/utils/voucherQr');
+  const actual = qrModules('V-2026-0001');
+  const expectedH = QRCode.create('V-2026-0001', { errorCorrectionLevel: 'H' });
+  const n = expectedH.modules.size;
+  assert.equal(actual.length, n);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      assert.equal(actual[r][c], !!expectedH.modules.get(r, c), `mismatch at (${r},${c})`);
+    }
+  }
+
+  // Verify QR filled rectangles in PDF lie inside the upper-right 16mm slot of each copy
+  // Page A4 landscape: 297mm x 210mm (1mm = 72/25.4 pt). Copies start at x = 8, 104, 200 (colWidth = 88).
+  const doc = buildVoucherPdf(voucher, context);
+  const raw = doc.output() as string;
+  const PT_PER_MM = 72 / 25.4;
+  const pageH = doc.internal.pageSize.getHeight(); // 210mm
+  const rects: { xMm: number; yTopMm: number }[] = [];
+  // After "0. g" (black fill), jsPDF emits "<x> <yTopPdf> <w> <-h> re\nf" lines for QR runs.
+  const qrBlockPattern = /0\.?0* g\n([\s\S]*?)(?=\n(?:[\d.]+ [gG]|Q|BT)\b)/g;
+  for (const m of raw.matchAll(qrBlockPattern)) {
+    for (const r of m[1].matchAll(/([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+) re\nf\b/g)) {
+      const xMm = Number(r[1]) / PT_PER_MM;
+      const yTopMm = pageH - Number(r[2]) / PT_PER_MM;
+      const hMm = Math.abs(Number(r[4])) / PT_PER_MM;
+      if (hMm < 2.5) rects.push({ xMm, yTopMm });
+    }
+  }
+  assert.ok(rects.length > 0, 'expected filled black QR rectangles in voucher PDF');
+  const copyStarts = [8, 104, 200];
+  for (const colX of copyStarts) {
+    // 16mm QR spans [colX + 69 .. colX + 85], top y spans [17.5 .. 33.5]
+    const copyRects = rects.filter((r) => r.xMm >= colX + 68.5 && r.xMm <= colX + 85.5);
+    assert.ok(copyRects.length >= 20, `expected QR modules in top-right of copy at x=${colX}`);
+    for (const r of copyRects) {
+      assert.ok(r.yTopMm >= 17 && r.yTopMm <= 34.5, `QR y=${r.yTopMm.toFixed(1)}mm outside top header`);
+    }
+  }
+  // Ensure no QR rectangle crosses the 148.5mm vertical A4 half-fold or sits in the bottom area (>40mm)
+  for (const r of rects) {
+    assert.ok(Math.abs(r.xMm - 148.5) > 20, `QR module at x=${r.xMm.toFixed(1)}mm too close to A4 half-fold`);
+    assert.ok(r.yTopMm < 40, `QR module at y=${r.yTopMm.toFixed(1)}mm must stay in top header`);
+  }
+});

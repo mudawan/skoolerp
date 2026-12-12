@@ -270,49 +270,67 @@ function renderVoucherToPdfPage(
     doc.setFontSize(VOUCHER_FONT.body);
     doc.text(voucher.voucherNo, colX + colWidth - 3, topY + 6.2, { align: 'right' });
 
-    // Institute header & logo (logo unchanged)
-    const addressStr = context.institute.address || '';
-    const truncatedAddress = addressStr.length > 48 ? addressStr.substring(0, 46) + '...' : addressStr;
+    // Institute header, logo & fold-safe top-right QR code under the voucher number
+    const addressStr = (context.institute.address || '').trim();
     const logoUrl = context.institute.logoUrl;
     const hasLogo = Boolean(logoUrl && logoUrl.trim().length > 0);
-    let headerCenterX = colX + colWidth / 2;
+    const hasQr = Boolean(voucher.voucherNo);
+    const qrSize = 16;
+    const qrX = colX + colWidth - 3 - qrSize;
+    const qrY = topY + 9.5;
 
     if (hasLogo) {
       try {
         const format = logoUrl.startsWith('data:image/jpeg') || logoUrl.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
-        doc.addImage(logoUrl, format, colX + 3, topY + 9.5, 12, 12);
+        doc.addImage(logoUrl, format, colX + 3, topY + 11.5, 12, 12);
       } catch (e) {
         console.warn('Could not draw logo in voucher PDF copy:', e);
       }
-      headerCenterX = colX + 16 + (colWidth - 18) / 2;
     }
+
+    const headerLeft = hasLogo ? colX + 16.5 : colX + 3;
+    const headerRight = hasQr ? qrX - 2.5 : colX + colWidth - 3;
+    const headerTextWidth = Math.max(20, headerRight - headerLeft);
+    const headerCenterX = headerLeft + headerTextWidth / 2;
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(VOUCHER_FONT.title);
     setInk();
     const instName = (context.institute.name || 'INSTITUTE').toUpperCase();
-    const nameMax = hasLogo ? 30 : 38;
-    const truncatedName = instName.length > nameMax ? instName.substring(0, nameMax - 2) + '..' : instName;
-    doc.text(truncatedName, headerCenterX, topY + 13.5, { align: 'center' });
+    doc.text(truncatePdfText(doc, instName, headerTextWidth), headerCenterX, topY + 14.2, { align: 'center' });
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(VOUCHER_FONT.small);
     setMuted();
-    doc.text(truncatedAddress, headerCenterX, topY + 17.5, { align: 'center' });
+    if (addressStr) {
+      doc.text(truncatePdfText(doc, addressStr, headerTextWidth), headerCenterX, topY + 18.4, { align: 'center' });
+    }
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(VOUCHER_FONT.body);
     setInk();
-    doc.text(`FEE VOUCHER • ${formatMonthName(voucher.month).toUpperCase()}`, headerCenterX, topY + 21.5, {
-      align: 'center',
-    });
+    doc.text(
+      truncatePdfText(doc, `FEE VOUCHER • ${formatMonthName(voucher.month).toUpperCase()}`, headerTextWidth),
+      headerCenterX,
+      topY + 22.8,
+      { align: 'center' }
+    );
 
-    // Divider line
+    if (hasQr) {
+      const modules = qrModules(voucher.voucherNo).length;
+      const cell = qrSize / modules;
+      doc.setFillColor(0, 0, 0);
+      qrRuns(voucher.voucherNo).forEach((r) => {
+        doc.rect(qrX + r.col * cell, qrY + r.row * cell, r.len * cell, cell, 'F');
+      });
+    }
+
+    // Divider line (2mm quiet zone below the 16mm QR)
     setLine(VOUCHER_LINE.rule);
-    doc.line(colX + 3, topY + 24, colX + colWidth - 3, topY + 24);
+    doc.line(colX + 3, topY + 27.5, colX + colWidth - 3, topY + 27.5);
 
     // Student particulars: four rows, heading followed by value (same size as the institute title)
-    const boxY = topY + 26;
+    const boxY = topY + 29;
     const rowPitch = 4.8;
     const boxH = rowPitch * 4 + 2;
     setFill();
@@ -560,24 +578,7 @@ function renderVoucherToPdfPage(
       });
     }
 
-    // QR code of the voucher number (Scan & Collect reads it). Sits in the free space above the stamps and
-    // shrinks, or is left out, if a long bank note leaves less than 16 mm.
-    {
-      const qrBottom = topY + 179.5;
-      const qrSize = Math.min(24, qrBottom - (bankY + boxHeight + 3));
-      if (qrSize >= 16 && voucher.voucherNo) {
-        const modules = qrModules(voucher.voucherNo).length;
-        const cell = qrSize / modules;
-        const qrX = colX + (colWidth - qrSize) / 2;
-        const qrY = qrBottom - qrSize;
-        doc.setFillColor(0, 0, 0);
-        qrRuns(voucher.voucherNo).forEach((r) => {
-          doc.rect(qrX + r.col * cell, qrY + r.row * cell, r.len * cell, cell, 'F');
-        });
-      }
-    }
-
-    // Signatures
+    // Signatures (top-right QR above frees full bottom room for bank instructions & stamps)
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(VOUCHER_FONT.small);
     setMuted();

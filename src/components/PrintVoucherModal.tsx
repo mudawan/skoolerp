@@ -313,8 +313,8 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
                   </span>
                 </div>
 
-                {/* Institute header (logo unchanged) */}
-                <div className="flex items-center gap-2 pb-2" style={{ borderBottom: rule }}>
+                {/* Institute header, logo & fold-safe top-right QR under voucher number */}
+                <div className="flex items-center gap-2.5 pt-0.5 pb-2" style={{ borderBottom: rule }}>
                   {institute.logoUrl ? (
                     <img
                       src={institute.logoUrl}
@@ -334,10 +334,15 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
                       {institute.name}
                     </h4>
                     <p className="truncate leading-tight" style={{ fontSize: F.small, color: T.muted }}>{institute.address}</p>
-                    <p className="font-bold" style={{ fontSize: F.body }}>
+                    <p className="font-bold truncate" style={{ fontSize: F.body }}>
                       FEE VOUCHER &bull; {formatMonthName(voucher.month).toUpperCase()}
                     </p>
                   </div>
+                  {voucher.voucherNo && (
+                    <div className="shrink-0 p-0.5 bg-white">
+                      <VoucherQr value={voucher.voucherNo} sizeMm={16} className="block" />
+                    </div>
+                  )}
                 </div>
 
                 {/* Student particulars: heading followed by value */}
@@ -424,15 +429,8 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
                   )}
                 </div>
 
-                {/* QR code of the voucher number, read by Scan & Collect */}
-                {voucher.voucherNo && (
-                  <div className="pt-3 flex flex-col items-center" style={{ fontSize: F.small, color: T.muted }}>
-                    <VoucherQr value={voucher.voucherNo} sizeMm={22} />
-                  </div>
-                )}
-
                 {/* Signatures */}
-                <div className="pt-3 flex justify-between items-end" style={{ fontSize: F.small, color: T.muted }}>
+                <div className="pt-5 flex justify-between items-end" style={{ fontSize: F.small, color: T.muted }}>
                   <span className="pt-0.5 px-2" style={{ borderTop: rule }}>Bank Stamp</span>
                   <span className="pt-0.5 px-2" style={{ borderTop: rule }}>Accounts Office</span>
                 </div>
