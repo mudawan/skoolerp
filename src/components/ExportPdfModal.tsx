@@ -6,7 +6,6 @@ import { compareRegNo, formatCurrency, formatMonthName } from '../utils/feeMath'
 import { exportSingleCombinedPdf, exportZipIndividualPdfs } from '../utils/pdfGenerator';
 import {
   Archive,
-  CheckCircle,
   Download,
   FileText,
   Loader2,
@@ -46,11 +45,6 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
 
   const [exportMode, setExportMode] = useState<'single_pdf' | 'zip_pdfs'>('single_pdf');
   const [isExporting, setIsExporting] = useState(false);
-  const [selectedCopies, setSelectedCopies] = useState<VoucherCopyType[]>(
-    voucherDefaultCopies && voucherDefaultCopies.length > 0
-      ? voucherDefaultCopies
-      : ['bank', 'institute', 'student']
-  );
 
   const monthLabel = vouchers[0]?.month ? formatMonthName(vouchers[0].month) : 'Vouchers';
   const defaultFilenameBase = `Fee_Vouchers_${monthLabel.replace(/\s+/g, '_')}`;
@@ -58,6 +52,10 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
   const effectiveOrder = voucherCopyOrder && voucherCopyOrder.length > 0
     ? voucherCopyOrder
     : (['bank', 'institute', 'student'] as VoucherCopyType[]);
+  const effectiveCopies: VoucherCopyType[] =
+    voucherDefaultCopies && voucherDefaultCopies.length > 0
+      ? voucherDefaultCopies
+      : ['bank', 'institute', 'student'];
 
   const handleExecuteExport = async () => {
     setIsExporting(true);
@@ -69,7 +67,7 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
         classes,
         templates,
         roundingMultiple: roundingEnabled ? roundingMultiple : 1,
-        copiesToInclude: selectedCopies.length > 0 ? selectedCopies : (['bank', 'institute', 'student'] as VoucherCopyType[]),
+        copiesToInclude: effectiveCopies,
         copyOrder: effectiveOrder,
       };
 
@@ -129,44 +127,6 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
             <span className="font-bold text-teal-700 font-mono">
               {formatCurrency(vouchers.reduce((sum, v) => sum + v.netDue, 0))}
             </span>
-          </div>
-        </div>
-
-        {/* Copies to Include Checkboxes */}
-        <div className="bg-slate-50/80 border border-slate-200 rounded-xl px-3.5 py-2.5 space-y-1.5">
-          <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
-            <CheckCircle className="w-3.5 h-3.5 text-teal-600" />
-            Copies to Include:
-          </span>
-
-          <div className="flex items-center gap-4 flex-wrap pt-0.5">
-            {(['bank', 'institute', 'student'] as VoucherCopyType[]).map((cType) => {
-              const isChecked = selectedCopies.includes(cType);
-              const title = cType === 'bank' ? 'Bank Copy' : cType === 'institute' ? 'Institute Copy' : 'Student Copy';
-              const badgeColor = cType === 'bank' ? 'text-indigo-700 font-bold' : cType === 'institute' ? 'text-teal-700 font-bold' : 'text-slate-800 font-bold';
-              return (
-                <label
-                  key={cType}
-                  className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none"
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => {
-                      if (isChecked) {
-                        if (selectedCopies.length > 1) {
-                          setSelectedCopies(selectedCopies.filter((c) => c !== cType));
-                        }
-                      } else {
-                        setSelectedCopies([...selectedCopies, cType]);
-                      }
-                    }}
-                    className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 cursor-pointer"
-                  />
-                  <span className={isChecked ? badgeColor : 'text-slate-600'}>{title}</span>
-                </label>
-              );
-            })}
           </div>
         </div>
 

@@ -391,8 +391,7 @@ export type ActiveTab =
   | 'banks'
   | 'users'
   | 'appearance'
-  | 'database'
-  | 'cleanup';
+  | 'database';
 
 export type ThemeColor = 'teal' | 'navy' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'slate';
 export type SidebarTheme = 'dark' | 'light' | 'branded';
@@ -406,28 +405,6 @@ export type PriorMonthVoucherRule = 'strict' | 'recalculate';
 export type SkippedMonthVoucherRule = 'strict' | 'warning' | 'allow';
 export type VoucherDeletionResolution = 'auto-heal' | 'cascade' | 'manual';
 export type VoucherCopyType = 'bank' | 'institute' | 'student';
-
-export interface DataCleanupOptions {
-  students?: boolean;
-  vouchers?: boolean;
-  collections?: boolean;
-  classes?: boolean;
-  families?: boolean;
-  templates?: boolean;
-  transport?: boolean;
-  transportAssignments?: boolean;
-  transportStops?: boolean;
-  transportBuses?: boolean;
-  bankAccounts?: boolean;
-  users?: boolean;
-}
-
-export interface CleanupResult {
-  success: boolean;
-  clearedTables: string[];
-  recordsClearedCount: number;
-  error?: string;
-}
 
 export interface PaymentReceiptData {
   transaction: PaymentTransaction;

@@ -64,11 +64,25 @@ export interface ScanSettings {
   cameraId: string;
 }
 
-export const todayISO = (): string => new Date().toISOString().split('T')[0];
+export const todayISO = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 export const scanSettingsKey = (institutionId?: string) => `skooler.scanCollect.v1.${institutionId || 'default'}`;
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
+
+export function hasSavedScanDate(storage: Pick<Storage, 'getItem'> | undefined, key: string): boolean {
+  try {
+    const raw = storage?.getItem(key);
+    if (!raw) return false;
+    const p = JSON.parse(raw);
+    return typeof p?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date);
+  } catch {
+    return false;
+  }
+}
 
 export function loadScanSettings(storage: StorageLike | undefined, key: string): ScanSettings {
   const fallback: ScanSettings = { date: todayISO(), mode: DEFAULT_PAYMENT_MODE, muted: false, cameraId: '' };

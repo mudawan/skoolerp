@@ -84,8 +84,6 @@ export function isTabAllowedFor(
         // Deliberately does NOT accept 'settings.manage' — backup/restore
         // is a distinct, higher-risk capability gated by 'system.backup'.
         return role === 'Admin' || hasPermission('system.backup');
-      case 'cleanup':
-        return role === 'Admin' || hasPermission('system.cleanup');
       default:
         return true;
     }

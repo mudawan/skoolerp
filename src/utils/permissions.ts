@@ -63,8 +63,8 @@ export const PERMISSION_CATEGORIES: PermissionCategoryInfo[] = [
   },
   {
     id: 'system',
-    label: 'Database Maintenance',
-    description: 'Table cleanup, database resets, and factory baseline purges',
+    label: 'Database & Backups',
+    description: 'Database backups, full exports, and institutional recovery',
   },
 ];
 
@@ -409,23 +409,14 @@ export const ALL_PERMISSIONS: PermissionDefinition[] = [
     riskLevel: 'high',
   },
 
-  // 12. Database Maintenance
-  {
-    id: 'system.cleanup',
-    code: 'system.cleanup',
-    name: 'Database Reset & Table Purge',
-    description: 'Execute selection-based table resets and factory database purges.',
-    category: 'system',
-    categoryLabel: 'Database Maintenance',
-    riskLevel: 'high',
-  },
+  // 12. Database & Backups
   {
     id: 'system.backup',
     code: 'system.backup',
     name: 'Export & Restore Database Backups',
     description: 'Download full institutional data backups and restore the database from a backup file.',
     category: 'system',
-    categoryLabel: 'Database Maintenance',
+    categoryLabel: 'Database & Backups',
     riskLevel: 'high',
   },
 ];

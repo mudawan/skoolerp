@@ -736,7 +736,6 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({ initialFilter = 
               <option value="student_bulk">Student Bulk Change</option>
               <option value="student_deletion">Student Deletion</option>
               <option value="operator_security">Operator Security</option>
-              <option value="system_cleanup">System Cleanup</option>
               <option value="system_restore">Database Restored From Backup</option>
             </select>
           </div>

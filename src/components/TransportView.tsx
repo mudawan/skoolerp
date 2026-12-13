@@ -14,7 +14,7 @@ import { BulkTransportCsvModal, BulkTransportPreviewRow, AbsentTransportStudent 
 import { BulkStopsCsvModal, BulkStopPreviewRow } from './transport/BulkStopsCsvModal';
 import { CopyPreviousMonthModal, CopyPreviewRow, CopyFilter } from './transport/CopyPreviousMonthModal';
 import { THEME_COLOR_PRESETS } from '../utils/themeConfig';
-import { Bus, CalendarDays, Copy, CheckCircle, AlertCircle, LayoutGrid, List, MapPin, Pencil, Plus, Trash2, X, ArrowUpDown, ArrowUp, ArrowDown, Search, Check, Upload, GripVertical } from 'lucide-react';
+import { Bus, CalendarDays, Copy, CheckCircle, AlertCircle, Download, LayoutGrid, List, MapPin, Pencil, Plus, Trash2, X, ArrowUpDown, ArrowUp, ArrowDown, Search, Check, Upload, GripVertical } from 'lucide-react';
 import { NumericInput } from './NumericInput';
 
 export const TransportView: React.FC = () => {
@@ -115,6 +115,7 @@ export const TransportView: React.FC = () => {
 
   // Copy status feedback
   const [copyFeedback, setCopyFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [copiedAssignments, setCopiedAssignments] = useState(false);
 
   // Copy Previous Month preview modal
   const [showCopyModal, setShowCopyModal] = useState(false);
@@ -1638,6 +1639,91 @@ export const TransportView: React.FC = () => {
     );
   };
 
+  const buildAssignmentsExportRows = () => {
+    const target =
+      selectedAsgnIds.length > 0
+        ? sortedAssignments.filter((a) => selectedAsgnIds.includes(a.id))
+        : sortedAssignments;
+    const tc = TRANSPORT_CSV.columns;
+    const headers = [
+      tc.regNo,
+      'Student Name',
+      'Class',
+      tc.bus,
+      tc.stop,
+      tc.tripType,
+      tc.days,
+      tc.discount,
+      'Effective Fare',
+    ];
+    const rows = target.map((a) => {
+      const s = students.find((st) => st.id === a.studentId);
+      const cls = classes.find((c) => c.id === s?.classId);
+      const bus = buses.find((b) => b.id === a.busId);
+      const stop = stops.find((sp) => sp.id === a.stopId);
+      const totalMonthDays = getDaysInMonth(a.month);
+      const daysAvailed = a.daysCharged !== undefined ? a.daysCharged : totalMonthDays;
+      const calculatedFee = calculateTransportFee(a, stop, transportRoundingMultiple);
+      return [
+        s?.regNo || '',
+        s?.name || '',
+        cls?.name || '',
+        bus?.busNumber || '',
+        stop?.name || '',
+        a.tripType || 'RoundTrip',
+        String(daysAvailed),
+        String(a.discount || 0),
+        String(calculatedFee),
+      ];
+    });
+    return { headers, rows, count: target.length };
+  };
+
+  const handleExportAssignmentsCsv = () => {
+    const { headers, rows, count } = buildAssignmentsExportRows();
+    if (count === 0) {
+      showToast('No transport assignments to export.', 'error');
+      return;
+    }
+    const escapeCsv = (val: string) => {
+      const s = String(val ?? '').replace(/[\r\n]+/g, ' ');
+      return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const csvContent = [headers, ...rows].map((r) => r.map(escapeCsv).join(',')).join('\n');
+    downloadCsv(`Transport_Assignments_${activeMonth}.csv`, csvContent);
+    showToast(`Exported ${count} transport assignment${count === 1 ? '' : 's'} to CSV.`, 'success');
+  };
+
+  const handleCopyAssignments = async () => {
+    const { headers, rows, count } = buildAssignmentsExportRows();
+    if (count === 0) {
+      showToast('No transport assignments to copy.', 'error');
+      return;
+    }
+    const tsvContent = [headers, ...rows]
+      .map((r) => r.map((c) => String(c ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t'))
+      .join('\n');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(tsvContent);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = tsvContent;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopiedAssignments(true);
+      showToast(`Copied ${count} transport assignment${count === 1 ? '' : 's'} to clipboard.`, 'success');
+      setTimeout(() => setCopiedAssignments(false), 2500);
+    } catch {
+      showToast('Failed to copy transport assignments.', 'error');
+    }
+  };
+
   // Selection is per month: drop it whenever the month changes.
   useEffect(() => {
     setSelectedAsgnIds([]);
@@ -2679,37 +2765,72 @@ export const TransportView: React.FC = () => {
                 </p>
               </div>
 
-              {hasPermission('transport.manage') && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleOpenBulkCsvModal}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer whitespace-nowrap"
-                    title="Upload student transport assignments via CSV"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Import CSV</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyPreviousMonth}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer whitespace-nowrap"
-                    title={`Preview and copy transport assignments from the previous month with ${globalMonthDays} active days`}
-                  >
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAssignments()}
+                  disabled={sortedAssignments.length === 0}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                  title={
+                    selectedAsgnIds.length > 0
+                      ? `Copy ${selectedAsgnIds.length} selected transport assignments to clipboard`
+                      : `Copy all ${sortedAssignments.length} transport assignments in ${activeMonth} to clipboard`
+                  }
+                >
+                  {copiedAssignments ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
                     <Copy className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Copy Previous Month</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenAddAssignment}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs transition cursor-pointer whitespace-nowrap"
-                    title="Search for a student to add or edit their transport assignment"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New / Edit Assignment</span>
-                  </button>
-                </div>
-              )}
+                  )}
+                  <span>{copiedAssignments ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportAssignmentsCsv}
+                  disabled={sortedAssignments.length === 0}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                  title={
+                    selectedAsgnIds.length > 0
+                      ? `Export ${selectedAsgnIds.length} selected transport assignments to CSV`
+                      : `Export all ${sortedAssignments.length} transport assignments in ${activeMonth} to CSV`
+                  }
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Export CSV</span>
+                </button>
+
+                {hasPermission('transport.manage') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleOpenBulkCsvModal}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer whitespace-nowrap"
+                      title="Upload student transport assignments via CSV"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Import CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyPreviousMonth}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer whitespace-nowrap"
+                      title={`Preview and copy transport assignments from the previous month with ${globalMonthDays} active days`}
+                    >
+                      <Copy className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Copy Previous Month</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddAssignment}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs transition cursor-pointer whitespace-nowrap"
+                      title="Search for a student to add or edit their transport assignment"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>New / Edit Assignment</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Row 2: active days for the month, set once and applied to every assignment */}

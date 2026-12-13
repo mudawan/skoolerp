@@ -9,8 +9,6 @@ import {
   AuditActionType,
   AuditLogEntry,
   BankAccount,
-  CleanupResult,
-  DataCleanupOptions,
   Family,
   FeeCollection,
   FeeTemplate,
@@ -89,7 +87,6 @@ import {
   apiReverseWriteOff,
   apiVoucherBatchUpdate,
   apiFetchHistory,
-  apiFetchAllFinancialIds,
   apiLockMonth,
   apiUnlockMonth,
   subscribeAuditWarnings,
@@ -442,9 +439,6 @@ interface AppContextType {
   isMonthLocked: (month: string) => boolean;
   /** Reloads vouchers, collections and the rest from the server (read-only; used after server-side postings). */
   refreshFromServer: () => Promise<void>;
-
-  // System Utility & Granular Cleanup
-  cleanupDatabaseTables: (options: DataCleanupOptions) => Promise<CleanupResult>;
 
   // Audit Trail & Activity Logs
   logAuditEvent: (
@@ -964,11 +958,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // collections, settings, restore, backup export ...). Doing it there means the
   // entry is written together with the change and cannot be skipped by a client.
   //
-  // Only three kinds are still forwarded from the browser, because the action
+  // Only two kinds are still forwarded from the browser, because the action
   // they describe is made of several server calls (or a client-side calculation)
   // and no single endpoint sees the whole operation:
   //   - fine_modification : a fine waived or changed while recording a payment
-  //   - system_cleanup    : the multi-step data cleanup (one entry for the run)
   //   - carry_forward     : reverting a carry-forward (the carry-forward itself
   //                         is audited by the server)
   // The server accepts only these (CLIENT_AUDIT_EVENTS in server.ts); anything
@@ -984,7 +977,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ) => {
       const forwarded =
         entry.actionType === 'fine_modification' ||
-        (entry.actionType === 'system_cleanup' && entry.module === 'System') ||
         (entry.actionType === 'carry_forward' && entry.actionTitle === 'Carry Forward Operation Reverted');
       if (!forwarded) return;
       apiPostAuditEvent({
@@ -5469,124 +5461,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return commitEntity('bankAccounts', (cur: BankAccount[]) => cur.map((b) => ({ ...b, isDefault: b.id === id })));
   };
 
-  // Selection-based database cleanup. Confirm-first like every other write: nothing on the
-  // screen is emptied until the server has deleted it. The steps run in the order the
-  // database's foreign keys require (vouchers, then assignments and templates, then students,
-  // then everything else) and stop at the first refusal. Each step is all-or-nothing, but the
-  // steps are separate transactions, so after any outcome the screen is reloaded from the
-  // server and the message says exactly what was completed and what was not.
-  const cleanupDatabaseTables = (options: DataCleanupOptions): Promise<CleanupResult> =>
-    runFinancialWrite('Data cleanup', async () => {
-    const perm = ensureMutationAllowed('Database cleanup');
-    if (!perm.allowed) return { success: false, recordsClearedCount: 0, clearedTables: [], error: perm.error };
-
-    const L = listsRef.current;
-    const fullTransportWipe = Boolean(options.transport);
-    const clearedTables: string[] = [];
-    let recordsClearedCount = 0;
-
-    type Step = { label: string; count: number; run: () => Promise<{ success: boolean; error?: string }> };
-    const steps: Step[] = [];
-    const clear = (entity: CommitEntity, build: (cur: any[]) => any[]) => () => commitEntity(entity, build);
-
-    // 1. Fee vouchers and collections (the server lists every record, including closed history).
-    if (options.vouchers || options.collections) {
-      const count = (options.vouchers ? vouchersRef.current.length : 0) + (options.collections ? collectionsRef.current.length + transactionsRef.current.length : 0);
-      steps.push({
-        label: 'Fee Vouchers / Collections & Transactions',
-        count,
-        run: async () => {
-          const allIds = await apiFetchAllFinancialIds();
-          if (!allIds.success) return { success: false, error: allIds.error || 'could not list all records on the server' };
-          const r = await apiVoucherBatchUpdate({
-            deleteVoucherIds: options.vouchers ? allIds.voucherIds : [],
-            deleteTransactionIds: options.collections ? allIds.transactionIds : [],
-            deleteCollectionIds: options.collections ? allIds.collectionIds : [],
-          });
-          return r.success ? { success: true } : { success: false, error: r.error || 'the server refused the deletion' };
-        },
-      });
-    }
-
-    // 2. Transport assignments and fee-template overrides (children of students, classes, buses, stops).
-    if (options.students || options.transportAssignments || fullTransportWipe) {
-      steps.push({ label: 'Student Transport Assignments', count: L.transportAssignments.length, run: clear('transportAssignments', () => []) });
-    }
-    const keepTemplate = (t: FeeTemplate) =>
-      !((options.students && t.studentId) || (options.classes && t.classId));
-    if (options.templates) {
-      steps.push({ label: 'Fee Particular Templates (reset to the standard baseline)', count: L.templates.filter((t: FeeTemplate) => !!t.studentId || !!t.classId).length || L.templates.length, run: clear('templates', () => INITIAL_GLOBAL_TEMPLATES) });
-    } else if (options.students || options.classes) {
-      steps.push({ label: 'Fee Template Overrides', count: L.templates.filter((t: FeeTemplate) => !keepTemplate(t)).length, run: clear('templates', (cur) => cur.filter(keepTemplate)) });
-    }
-
-    // 3. Students, then classes, families, buses, stops and bank accounts.
-    if (options.students) steps.push({ label: 'Students & Profiles', count: L.students.length, run: clear('students', () => []) });
-    if (options.classes) steps.push({ label: 'Classes & Sections', count: L.classes.length, run: clear('classes', () => []) });
-    if (options.families) steps.push({ label: 'Families & Guardians', count: L.families.length, run: clear('families', () => []) });
-    if (options.transportBuses || fullTransportWipe) steps.push({ label: 'Buses Fleet Directory', count: L.buses.length, run: clear('buses', () => []) });
-    if (options.transportStops || fullTransportWipe) steps.push({ label: 'Bus Stops & Fare Rates', count: L.stops.length, run: clear('stops', () => []) });
-    if (options.bankAccounts) steps.push({ label: 'Bank Accounts', count: L.bankAccounts.length, run: clear('bankAccounts', () => []) });
-
-    // 4. Secondary users (the signed-in user is always kept).
-    const secondaryUsers = options.users ? users.filter((u) => u.id !== currentUser?.id) : [];
-    if (options.users) {
-      steps.push({
-        label: 'Secondary Users',
-        count: secondaryUsers.length,
-        run: async () => {
-          for (const u of secondaryUsers) {
-            const r = await apiDeleteUser(u.id);
-            if (!r.success) return { success: false, error: `${u.name || u.username}: ${r.error || 'could not be deleted'}` };
-          }
-          return { success: true };
-        },
-      });
-    }
-
-    let failure: { label: string; error?: string } | null = null;
-    for (const step of steps) {
-      const r = await step.run();
-      if (!r.success) {
-        failure = { label: step.label, error: r.error };
-        break;
-      }
-      clearedTables.push(`${step.label} (${step.count} records)`);
-      recordsClearedCount += step.count;
-    }
-
-    // Show what the server really holds now, whatever happened.
-    const fresh = await fetchServerState();
-    if (fresh?.success && fresh.data) applyServerState(fresh.data);
-
-    if (failure) {
-      return {
-        success: false,
-        fromServer: true,
-        clearedTables,
-        recordsClearedCount,
-        error:
-          `Cleanup stopped at "${failure.label}": ${failure.error || 'the server refused the deletion'}. ` +
-          (clearedTables.length > 0 ? `Already removed: ${clearedTables.join('; ')}.` : 'Nothing was removed.'),
-      };
-    }
-
-    logAuditEvent({
-      actionType: 'system_cleanup',
-      actionTitle: 'Granular Database Cleanup Executed',
-      description: `Performed database cleanup across ${clearedTables.length} tables (${recordsClearedCount} total entities removed). Tables purged: ${clearedTables.join(', ')}.`,
-      module: 'System',
-      targetId: 'DB-CLEANUP',
-      targetLabel: `${clearedTables.length} tables purged`,
-      metadata: {
-        tablesPurged: clearedTables,
-        recordsCount: recordsClearedCount,
-      },
-    });
-
-    return { success: true, clearedTables, recordsClearedCount };
-    });
-
   // Confirm-first financial writes. Every voucher / collection write runs through this
   // helper: one queue (so two writes never overlap and each one works from the state the
   // previous one left), a "saving" flag for the screen, and a rule the task must follow:
@@ -5808,7 +5682,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ensureHistoryLoaded,
         ensureStudentHistory,
         isMonthLocked,
-        cleanupDatabaseTables,
         logAuditEvent,
         auditRetentionMonths,
         setAuditRetentionMonths,

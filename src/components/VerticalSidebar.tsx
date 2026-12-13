@@ -44,7 +44,6 @@ import {
   ChevronDown,
   UserCheck,
   Users,
-  Wrench,
   X,
 } from 'lucide-react';
 
@@ -122,10 +121,6 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
     if (beforeMonthChange.current && beforeMonthChange.current(next)) return;
     setActiveMonth(next);
   };
-
-  const monthDefaulters = vouchers.filter(
-    (v) => v.month === activeMonth && (v.status === 'Issued' || v.status === 'Partial')
-  );
 
   interface NavItemDef {
     id: ActiveTab;
@@ -219,7 +214,6 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'defaulters',
           label: 'Defaulters & Arrears',
           icon: AlertTriangle,
-          badge: monthDefaulters.length > 0 ? monthDefaulters.length : undefined,
         },
         {
           id: 'monthEnd',
@@ -270,11 +264,6 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           icon: Database,
           // Deliberately does NOT accept 'settings.manage' — backup/restore
           // is gated by the distinct 'system.backup' permission.
-        },
-        {
-          id: 'cleanup',
-          label: 'Data Maintenance',
-          icon: Wrench,
         },
         {
           id: 'audit',
@@ -653,7 +642,7 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
                     isLight ? 'bg-slate-100 border-slate-200 text-emerald-600' : 'bg-slate-700 border-slate-600'
                   }`}>
                     <UserCheck className="w-4 h-4" />
-                    <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-slate-800" />
+                    <span className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ${isLight ? 'ring-white' : 'ring-slate-800'}`} />
                   </div>
                   <div className="min-w-0">
                     <span className={`block text-xs font-bold truncate ${isLight ? 'text-slate-900' : 'text-slate-200'}`}>
@@ -668,14 +657,18 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
                 <div
                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border shrink-0 ${
                     currentUser.role === 'Admin'
-                      ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                      ? isLight
+                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                       : currentUser.role === 'Accountant'
                       ? `${preset.sampleBadgeClass}`
                       : currentUser.role === 'Custom'
-                      ? 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30'
+                      ? isLight
+                        ? 'bg-indigo-100 text-indigo-800 border-indigo-300'
+                        : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
                       : isLight
-                      ? 'bg-slate-100 text-slate-600 border-slate-300'
-                      : 'bg-slate-700/50 text-slate-300 border-slate-600/50'
+                      ? 'bg-slate-100 text-slate-800 border-slate-300'
+                      : 'bg-slate-700/60 text-slate-200 border-slate-600/60'
                   }`}
                 >
                   {currentUser.role}
@@ -684,7 +677,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
 
               <button
                 onClick={logout}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-rose-950/30 hover:bg-rose-900/50 text-rose-400 border border-rose-800/40 rounded-xl text-xs font-bold transition cursor-pointer"
+                className={`w-full flex items-center justify-center gap-2 py-2 px-3 border rounded-xl text-xs font-bold transition cursor-pointer ${
+                  isLight
+                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 hover:border-rose-300'
+                    : 'bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border-rose-800/50'
+                }`}
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>
@@ -703,7 +700,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
               <button
                 onClick={logout}
                 title="Sign Out"
-                className="w-9 h-9 rounded-xl bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-800/40 flex items-center justify-center transition cursor-pointer"
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                  isLight
+                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 hover:border-rose-300'
+                    : 'bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border-rose-800/50'
+                }`}
               >
                 <LogOut className="w-4 h-4" />
               </button>

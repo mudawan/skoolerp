@@ -13,7 +13,6 @@ import {
 } from '../utils/voucherTheme';
 import { exportSingleFeeVoucherPdf, printFeeVoucherPdf } from '../utils/pdfGenerator';
 import {
-  CheckCircle,
   Download,
   Loader2,
   Printer,
@@ -40,11 +39,10 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
 
   const [isPrinting, setIsPrinting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  const [selectedCopies, setSelectedCopies] = useState<VoucherCopyType[]>(
+  const effectiveCopies: VoucherCopyType[] =
     voucherDefaultCopies && voucherDefaultCopies.length > 0
       ? voucherDefaultCopies
-      : ['bank', 'institute', 'student']
-  );
+      : ['bank', 'institute', 'student'];
 
   const student = students.find((s) => s.id === voucher.studentId);
   const schoolClass = classes.find((c) => c.id === voucher.classId);
@@ -71,7 +69,7 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
     : (['bank', 'institute', 'student'] as VoucherCopyType[]);
 
   const activeRenderCopies = effectiveOrder
-    .filter((c) => selectedCopies.includes(c))
+    .filter((c) => effectiveCopies.includes(c))
     .map((c) => copyDefinitions[c]);
 
   const standardOrder: { kind: ParticularKind; defaultLabel: string }[] = [
@@ -142,7 +140,7 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
         classes,
         templates,
         roundingMultiple: roundingEnabled ? roundingMultiple : 1,
-        copiesToInclude: selectedCopies.length > 0 ? selectedCopies : (['bank', 'institute', 'student'] as VoucherCopyType[]),
+        copiesToInclude: effectiveCopies,
         copyOrder: effectiveOrder,
       };
       await printFeeVoucherPdf(voucher, context);
@@ -164,7 +162,7 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
         classes,
         templates,
         roundingMultiple: roundingEnabled ? roundingMultiple : 1,
-        copiesToInclude: selectedCopies.length > 0 ? selectedCopies : (['bank', 'institute', 'student'] as VoucherCopyType[]),
+        copiesToInclude: effectiveCopies,
         copyOrder: effectiveOrder,
       };
       await exportSingleFeeVoucherPdf(voucher, context);
@@ -246,44 +244,6 @@ export const PrintVoucherModal: React.FC<PrintVoucherModalProps> = ({ voucher, o
             >
               <X className="w-5 h-5" />
             </button>
-          </div>
-        </div>
-
-        {/* Copies Checkboxes Selection Bar */}
-        <div className="bg-slate-50 border border-slate-200/90 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 print:hidden">
-          <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-            <CheckCircle className="w-3.5 h-3.5 text-teal-600" />
-            Copies to Include:
-          </span>
-
-          <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
-            {(['bank', 'institute', 'student'] as VoucherCopyType[]).map((cType) => {
-              const isChecked = selectedCopies.includes(cType);
-              const title = cType === 'bank' ? 'Bank Copy' : cType === 'institute' ? 'Institute Copy' : 'Student Copy';
-              const badgeColor = cType === 'bank' ? 'text-indigo-700' : cType === 'institute' ? 'text-teal-700' : 'text-slate-800';
-              return (
-                <label
-                  key={cType}
-                  className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none hover:text-slate-900 transition"
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => {
-                      if (isChecked) {
-                        if (selectedCopies.length > 1) {
-                          setSelectedCopies(selectedCopies.filter((c) => c !== cType));
-                        }
-                      } else {
-                        setSelectedCopies([...selectedCopies, cType]);
-                      }
-                    }}
-                    className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 cursor-pointer"
-                  />
-                  <span className={isChecked ? `font-bold ${badgeColor}` : 'text-slate-600'}>{title}</span>
-                </label>
-              );
-            })}
           </div>
         </div>
 

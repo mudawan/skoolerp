@@ -25,6 +25,7 @@ import { PAYMENT_MODES, paymentModeText, type PaymentMode } from '../../utils/pa
 import {
   precheckScan,
   type ScannedVoucherInfo,
+  hasSavedScanDate,
   loadScanSettings,
   saveScanSettings,
   scanSettingsKey,
@@ -68,6 +69,7 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
     }
   };
   const initial = useMemo(() => loadScanSettings(safeStorage(), storageKey), [storageKey]);
+  const [dateUsed, setDateUsed] = useState(() => hasSavedScanDate(safeStorage(), storageKey));
 
   const [date, setDate] = useState(initial.date);
   const [mode, setMode] = useState<PaymentMode>(initial.mode);
@@ -150,10 +152,10 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
     scanInputRef.current?.focus();
   }, []);
 
-  // Remember date, mode, sound and camera for the next session (this browser, this school).
+  // Remember date (once used/chosen), mode, sound and camera for the next session (this browser, this school).
   useEffect(() => {
-    saveScanSettings(safeStorage(), storageKey, { date, mode, muted, cameraId });
-  }, [date, mode, muted, cameraId, storageKey]);
+    saveScanSettings(safeStorage(), storageKey, { date: dateUsed ? date : '', mode, muted, cameraId });
+  }, [date, dateUsed, mode, muted, cameraId, storageKey]);
 
   const submitScanText = () => {
     const text = scanText;
@@ -165,7 +167,10 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
   const onScanKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' || e.key === 'Tab') {
       if (!scanText.trim()) {
-        if (e.key === 'Enter') e.preventDefault(); // Enter on an empty field does nothing: posting is the button
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (!posting && !financialSaving) requestClose();
+        }
         return;
       }
       e.preventDefault();
@@ -211,9 +216,11 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
       );
       if (res.success) {
         showToast(`Recorded ${res.count} collection${res.count === 1 ? '' : 's'}, total ${formatCurrency(res.total || 0)}.`, 'success');
+        setDateUsed(true);
         setRows([]);
         setNotice(null);
         sound('ok');
+        requestAnimationFrame(() => scanInputRef.current?.focus());
       } else {
         setNotice({ tone: 'error', text: res.error || 'The payments were not recorded. Nothing was saved.' });
         sound('error');
@@ -441,7 +448,12 @@ export const ScanCollectModal: React.FC<Props> = ({ onClose }) => {
                   </label>
                   <DatePicker
                     value={date}
-                    onChange={(d) => d && setDate(d)}
+                    onChange={(d) => {
+                      if (d) {
+                        setDate(d);
+                        setDateUsed(true);
+                      }
+                    }}
                     size="field"
                     themeColor={themeKey}
                     idPrefix="scan-collect-date"

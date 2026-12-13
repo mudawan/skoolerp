@@ -590,41 +590,34 @@ export const BankStatementsView: React.FC = () => {
       {/* Top Section: Ingestion Dropzone & Compact Uploaded Statements Batches Side-by-Side */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
         {/* Statement Ingestion Card */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <Upload className="w-4 h-4 text-slate-500" />
-                Upload Statement File
-              </div>
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col">
+          <div className="flex items-center justify-between mb-3 shrink-0">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+              <Upload className="w-4 h-4 text-slate-500" />
+              Upload Statement File
             </div>
+            {locked && <span className="text-[11px] text-rose-600 font-semibold">Locked month prevents uploads</span>}
+          </div>
 
-            {/* Caution Work In Progress Note */}
-            <div className="mb-3 flex items-start gap-2 p-2.5 rounded-xl bg-amber-50/80 border border-amber-200/80 text-[11px] text-amber-900 leading-relaxed">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <strong>Work in progress:</strong> Bank statement auto-reconciliation is an evolving function. Always review suggested student matches and verify voucher amounts before posting collections.
-              </div>
-            </div>
-
-            {/* Drag & Drop Area */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOver(false);
-                if (!locked) void doUpload(e.dataTransfer.files?.[0]);
-              }}
-              className={`rounded-xl p-4 border-2 border-dashed transition-all duration-150 flex items-center justify-between gap-3 ${
-                dragOver
-                  ? 'border-teal-500 bg-teal-50/50 shadow-sm ring-4 ring-teal-500/10'
-                  : 'border-slate-300 hover:border-slate-400 bg-slate-50/50'
-              }`}
-            >
+          {/* Drag & Drop Area (with integrated Work in progress notice) */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              if (!locked) void doUpload(e.dataTransfer.files?.[0]);
+            }}
+            className={`flex-1 rounded-xl p-4 sm:p-5 border-2 border-dashed transition-all duration-150 flex flex-col justify-between gap-4 ${
+              dragOver
+                ? 'border-teal-500 bg-teal-50/50 shadow-sm ring-4 ring-teal-500/10'
+                : 'border-slate-300 hover:border-slate-400 bg-slate-50/50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center shrink-0 text-slate-600 shadow-2xs">
                   {uploading ? <Loader2 className="w-5 h-5 animate-spin text-teal-600" /> : <FileSpreadsheet className="w-5 h-5" />}
@@ -656,11 +649,14 @@ export const BankStatementsView: React.FC = () => {
                 </button>
               </div>
             </div>
-          </div>
 
-          <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
-            <span>Supports standard electronic bank statement formats</span>
-            {locked && <span className="text-rose-600 font-semibold">Locked month prevents uploads</span>}
+            {/* Caution Work In Progress Note inside Dropzone */}
+            <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50/85 border border-amber-200/80 text-[11px] text-amber-900 leading-relaxed">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <strong>Work in progress:</strong> Bank statement auto-reconciliation is an evolving function. Always review suggested student matches and verify voucher amounts before posting collections.
+              </div>
+            </div>
           </div>
 
           {uploadError && (

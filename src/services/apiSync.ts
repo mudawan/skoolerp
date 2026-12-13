@@ -1205,33 +1205,6 @@ export async function apiFetchHistory(params: {
   }
 }
 
-/** Ids of EVERY voucher, collection and transaction (not just the working set) — used by destructive purges. */
-export async function apiFetchAllFinancialIds(): Promise<{
-  success: boolean;
-  voucherIds: string[];
-  collectionIds: string[];
-  transactionIds: string[];
-  error?: string;
-}> {
-  try {
-    const get = async (path: string) => {
-      const res = await fetch(path, { headers: instHeaders() });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.json();
-    };
-    const [v, c, t] = await Promise.all([get('/api/vouchers'), get('/api/collections'), get('/api/transactions')]);
-    return {
-      success: true,
-      voucherIds: (v.vouchers || []).map((x: any) => x.id),
-      collectionIds: (c.collections || []).map((x: any) => x.id),
-      transactionIds: (t.transactions || []).map((x: any) => x.id),
-    };
-  } catch (err: any) {
-    return { success: false, voucherIds: [], collectionIds: [], transactionIds: [], error: err?.message || 'Failed to list records.' };
-  }
-}
-
-
 // ---- Audit-gap notice -------------------------------------------------------
 // The server sets X-Audit-Warning when an action succeeded but its audit log
 // entry could not be written. Surface that instead of leaving it console-only.

@@ -24,7 +24,6 @@ import { formatCurrency, formatMonthName, getMonthPickerWindow, mergeWithDataMon
 import { parseCsvLine, detectCsvDelimiter } from '../utils/csv';
 import { mapTemplateCsvHeader, TEMPLATE_CSV } from '../utils/csvHeaders';
 import { ConfirmModal } from './ConfirmModal';
-import { DataCleanupView } from './DataCleanupView';
 import { UserModal, UserModalSaveData } from './UserModal';
 import { AppearancePanel } from './settings/AppearancePanel';
 import { ProfilePanel } from './settings/ProfilePanel';
@@ -59,7 +58,6 @@ import {
   Clock,
   CreditCard,
   Calculator,
-  Database,
   Download,
   FileSpreadsheet,
   GraduationCap,
@@ -86,7 +84,7 @@ import {
 import { NumericInput } from './NumericInput';
 
 export interface SettingsViewProps {
-  initialSubTab?: 'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'cleanup' | 'monthEnd' | 'database';
+  initialSubTab?: 'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'monthEnd' | 'database';
   targetMonth?: string;
   viewMode?: 'settings' | 'policies';
   onNavigateToTab?: (tab: ActiveTab) => void;
@@ -147,7 +145,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useApp();
 
   const defaultSubTab = initialSubTab || (viewMode === 'policies' ? 'feeDefaults' : 'profile');
-  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'cleanup' | 'monthEnd' | 'database'>(defaultSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'monthEnd' | 'database'>(defaultSubTab);
 
   useEffect(() => {
     if (initialSubTab) {
@@ -2070,12 +2068,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       subtitle: 'Cloud storage synchronization status, manual snapshot creation, and database restore.',
       icon: Server,
     },
-    cleanup: {
-      title: 'Data Maintenance & System Cleanup',
-      subtitle: 'High-risk data purge utilities, transactional audit resetting, and test record cleanup.',
-      icon: Database,
-      iconColor: 'text-rose-600',
-    },
     voucherLayout: {
       title: 'Voucher Print Layout & Copies',
       subtitle: 'Copy order, default copies, and the printed sheet layout for fee vouchers.',
@@ -3835,9 +3827,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Subtab: Central Database & Disaster Recovery Backups */}
       {activeSubTab === 'database' && <DatabaseBackupsPanel />}
-
-      {/* Subtab 6: Selection-Based Database Cleanup & Table Reset */}
-      {activeSubTab === 'cleanup' && <DataCleanupView hideHeader={true} />}
 
       {/* Subtab 7: Month End Reconciliation & Defaulter Wizard */}
       {activeSubTab === 'monthEnd' && (

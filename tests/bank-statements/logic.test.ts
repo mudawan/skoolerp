@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { extractFragments, scoreHistory, type FragmentMatchRow } from '../../server/bank-statements/fragments';
 import { scoreCandidate } from '../../server/bank-statements/suggest';
 import { inferPaymentMode } from '../../server/bank-statements/service';
+import { sortCashierPayments, type CashierDepositPayment } from '../../src/plugins/bank-statements/shared';
 
 const v = (outstanding: number, over: object = {}) => ({
   voucherId: 'v', voucherNo: 'FE1', month: '2026-09', status: 'Issued', outstanding, payable: true, blockedReason: null, netDue: outstanding, ...over,
@@ -49,4 +50,32 @@ test('payment mode follows the channel named in the narration', () => {
   assert.equal(inferPaymentMode('IBFT FROM ALI'), 'OnlineTransfer');
   assert.equal(inferPaymentMode('RAAST P2P'), 'OnlineTransfer');
   assert.equal(inferPaymentMode('CASH DEPOSIT AT BRANCH'), 'BankDeposit');
+});
+
+test('sortCashierPayments supports natural order by collection #, student ID, student name, and amount', () => {
+  const rows: CashierDepositPayment[] = [
+    { id: '1', collectionNo: 'COL-10', studentRegNo: 'REG-2', studentName: 'Zainab', amount: 3000 },
+    { id: '2', collectionNo: 'COL-2', studentRegNo: 'REG-10', studentName: 'Ali', amount: 5000 },
+    { id: '3', collectionNo: null, studentRegNo: 'REG-1', studentName: 'Bilal', amount: 2000 },
+  ];
+  assert.deepEqual(
+    sortCashierPayments(rows, 'collectionNo', 'asc').map((r) => r.id),
+    ['2', '1', '3']
+  );
+  assert.deepEqual(
+    sortCashierPayments(rows, 'collectionNo', 'desc').map((r) => r.id),
+    ['1', '2', '3']
+  );
+  assert.deepEqual(
+    sortCashierPayments(rows, 'studentRegNo', 'asc').map((r) => r.id),
+    ['3', '1', '2']
+  );
+  assert.deepEqual(
+    sortCashierPayments(rows, 'studentName', 'asc').map((r) => r.id),
+    ['2', '3', '1']
+  );
+  assert.deepEqual(
+    sortCashierPayments(rows, 'amount', 'desc').map((r) => r.id),
+    ['2', '1', '3']
+  );
 });

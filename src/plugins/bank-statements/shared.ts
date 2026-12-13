@@ -167,6 +167,15 @@ export interface DeletePlan {
   blockedReason: string | null;
 }
 
+/** One SchoolCashier payment belonging to a collection date candidate. */
+export interface CashierDepositPayment {
+  id: string;
+  studentName: string | null;
+  studentRegNo: string | null;
+  amount: number;
+  collectionNo: string | null;
+}
+
 /** SchoolCashier payments of one collection date that no deposit covers yet. */
 export interface CashierDepositGroup {
   date: string;
@@ -174,7 +183,44 @@ export interface CashierDepositGroup {
   total: number;
   /** The date's total equals the bank credit exactly. */
   exact: boolean;
-  payments: Array<{ id: string; studentName: string | null; studentRegNo: string | null; amount: number; collectionNo: string | null }>;
+  payments: CashierDepositPayment[];
+}
+
+export type CashierPaymentSortField = 'collectionNo' | 'studentRegNo' | 'studentName' | 'amount';
+export type CashierPaymentSortDir = 'asc' | 'desc';
+
+const compareText = (a: string | null | undefined, b: string | null | undefined, dir: CashierPaymentSortDir): number => {
+  const sa = (a ?? '').trim();
+  const sb = (b ?? '').trim();
+  if (!sa && !sb) return 0;
+  if (!sa) return 1;
+  if (!sb) return -1;
+  const cmp = sa.localeCompare(sb, undefined, { numeric: true, sensitivity: 'base' });
+  return dir === 'asc' ? cmp : -cmp;
+};
+
+/** Sort a collection date's cashier payments for display without mutating the input array. */
+export function sortCashierPayments<T extends CashierDepositPayment>(
+  payments: readonly T[],
+  field: CashierPaymentSortField,
+  dir: CashierPaymentSortDir = 'asc'
+): T[] {
+  return [...payments].sort((a, b) => {
+    let cmp = 0;
+    if (field === 'amount') {
+      cmp = dir === 'asc' ? a.amount - b.amount : b.amount - a.amount;
+    } else if (field === 'collectionNo') {
+      cmp = compareText(a.collectionNo, b.collectionNo, dir);
+    } else if (field === 'studentRegNo') {
+      cmp = compareText(a.studentRegNo, b.studentRegNo, dir);
+    } else {
+      cmp = compareText(a.studentName, b.studentName, dir);
+    }
+    if (cmp !== 0) return cmp;
+    const tieCol = compareText(a.collectionNo, b.collectionNo, 'asc');
+    if (tieCol !== 0) return tieCol;
+    return a.id.localeCompare(b.id);
+  });
 }
 
 export interface CashierUndeposited {

@@ -2245,7 +2245,6 @@ async function startServer() {
   const CLIENT_AUDIT_EVENTS: Record<string, string[]> = {
     carry_forward: ['Defaulters'],
     fine_modification: ['Collections', 'Vouchers'],
-    system_cleanup: ['System'],
   };
   const clip = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : undefined);
   app.post('/api/audit-logs/client-event', requireAuth(), async (req: AuthenticatedRequest, res) => {

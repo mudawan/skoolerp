@@ -26,7 +26,7 @@ test('screen access: an executive opens only the dashboard and reports', () => {
   const exec = SPECIALTY_PRESETS.find((p) => p.id === 'executive')!.permissions;
   const open = ['dashboard', 'reports'];
   const all = ['dashboard','students','families','classes','vouchers','collections','bankStatements','defaulters','monthEnd',
-    'voucherLayout','feeDefaults','voucherRules','templates','transport','reports','audit','settings','profile','banks','users','appearance','database','cleanup'];
+    'voucherLayout','feeDefaults','voucherRules','templates','transport','reports','audit','settings','profile','banks','users','appearance','database'];
   for (const t of all) assert.equal(can(exec, t), open.includes(t), t);
 });
 

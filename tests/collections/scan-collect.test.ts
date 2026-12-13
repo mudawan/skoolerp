@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import jsQR from 'jsqr';
 import { qrModules, qrRuns, readScannedVoucherNo } from '../../src/utils/voucherQr';
 import {
-  precheckScan, loadScanSettings, saveScanSettings, scanSettingsKey, looksLikeScannerBurst, voucherRemaining, bankCameraKey, loadBankCameraPref, saveBankCameraPref, isSettled, rowBaseAmount, todayISO,
+  precheckScan, loadScanSettings, saveScanSettings, scanSettingsKey, hasSavedScanDate, looksLikeScannerBurst, voucherRemaining, bankCameraKey, loadBankCameraPref, saveBankCameraPref, isSettled, rowBaseAmount, todayISO,
 } from '../../src/utils/scanCollect';
 
 
@@ -73,6 +73,21 @@ test('damaged or missing saved settings fall back safely', () => {
   assert.equal(s.date, todayISO());
   assert.notEqual(s.mode, 'Barter');
   assert.equal(loadScanSettings(undefined, 'x').date, todayISO());
+});
+
+test('hasSavedScanDate distinguishes explicit used dates from empty or missing dates, and todayISO matches local calendar date', () => {
+  const now = new Date();
+  const expectedLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  assert.equal(todayISO(), expectedLocal);
+
+  const st = memory();
+  assert.equal(hasSavedScanDate(st, 's1'), false);
+  saveScanSettings(st, 's1', { date: '', mode: 'SchoolCashier', muted: true, cameraId: '' });
+  assert.equal(hasSavedScanDate(st, 's1'), false);
+  assert.equal(loadScanSettings(st, 's1').date, expectedLocal, 'empty stored date falls back to local system today');
+  saveScanSettings(st, 's1', { date: '2026-10-31', mode: 'SchoolCashier', muted: true, cameraId: '' });
+  assert.equal(hasSavedScanDate(st, 's1'), true);
+  assert.equal(hasSavedScanDate(undefined, 's1'), false);
 });
 
 // ---- Scanner versus typing -------------------------------------------------------------------------

@@ -48,7 +48,7 @@ function MainApp() {
   const [reportStudentId, setReportStudentId] = useState<string | undefined>(undefined);
   const [reportType, setReportType] = useState<'feeCollection' | 'studentLedger' | 'outstanding' | 'writeOffs'>('feeCollection');
   const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'cleanup' | 'monthEnd'
+    'profile' | 'appearance' | 'voucherLayout' | 'feeDefaults' | 'voucherRules' | 'banks' | 'templates' | 'users' | 'monthEnd'
   >('profile');
   const [settingsTargetMonth, setSettingsTargetMonth] = useState<string | undefined>(undefined);
 
@@ -96,7 +96,6 @@ function MainApp() {
     'users',
     'appearance',
     'database',
-    'cleanup',
     'settings',
   ];
 
@@ -348,8 +347,7 @@ function MainApp() {
                 activeTab === 'banks' ||
                 activeTab === 'users' ||
                 activeTab === 'appearance' ||
-                activeTab === 'database' ||
-                activeTab === 'cleanup') && (
+                activeTab === 'database') && (
                 <SettingsView
                   viewMode="settings"
                   initialSubTab={
