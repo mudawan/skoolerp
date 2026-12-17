@@ -4,6 +4,7 @@ import { Student } from '../types';
 import { StudentAvatar } from './StudentAvatar';
 import { StudentDetailModal } from './StudentDetailModal';
 import { StudentFormModal } from './StudentFormModal';
+import { matchesHeaderStudentQuery } from '../utils/studentPowerSearch';
 import {
   Search,
   X,
@@ -27,7 +28,7 @@ export const GlobalStudentSearch: React.FC<GlobalStudentSearchProps> = ({
   onNavigateToLedger,
   onNavigateToStudents,
 }) => {
-  const { students, classes, families, hasPermission, showToast } = useApp();
+  const { students, classes, hasPermission, showToast } = useApp();
 
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
@@ -52,14 +53,10 @@ export const GlobalStudentSearch: React.FC<GlobalStudentSearchProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const resultsContainerRef = useRef<HTMLDivElement>(null);
 
-  // Map classes and families for fast lookup
+  // Map classes for fast display lookup
   const classMap = useMemo(() => {
     return new Map(classes.map((c) => [c.id, c.name]));
   }, [classes]);
-
-  const familyMap = useMemo(() => {
-    return new Map(families.map((f) => [f.id, f.headName]));
-  }, [families]);
 
   // Global keyboard shortcut: Cmd+K / Ctrl+K / '/' to focus search
   useEffect(() => {
@@ -89,64 +86,25 @@ export const GlobalStudentSearch: React.FC<GlobalStudentSearchProps> = ({
 
   // Compute match counts for current query across filters
   const matchCounts = useMemo(() => {
-    const cleanQuery = query.trim().toLowerCase();
+    const cleanQuery = query.trim();
     const matched = cleanQuery
-      ? students.filter((student) => {
-          if (student.name.toLowerCase().includes(cleanQuery)) return true;
-          if (student.regNo.toLowerCase().includes(cleanQuery)) return true;
-          if (student.fatherName.toLowerCase().includes(cleanQuery)) return true;
-          if (student.fatherPhone?.toLowerCase().includes(cleanQuery)) return true;
-          if (student.motherPhone?.toLowerCase().includes(cleanQuery)) return true;
-          if (student.mobileNumber?.toLowerCase().includes(cleanQuery)) return true;
-          if (student.studentNationalId?.toLowerCase().includes(cleanQuery)) return true;
-          if (student.fatherNationalId?.toLowerCase().includes(cleanQuery)) return true;
-          const className = classMap.get(student.classId)?.toLowerCase() || '';
-          if (className.includes(cleanQuery)) return true;
-          const famName = familyMap.get(student.familyId || '')?.toLowerCase() || '';
-          if (famName.includes(cleanQuery)) return true;
-          return false;
-        })
+      ? students.filter((student) => matchesHeaderStudentQuery(student, cleanQuery))
       : students;
 
     const active = matched.filter((s) => s.status === 'Active').length;
     const withdrawn = matched.filter((s) => s.status !== 'Active').length;
     return { all: matched.length, active, withdrawn };
-  }, [students, query, classMap, familyMap]);
+  }, [students, query]);
 
   // Filter students based on query and status filter
   const searchResults = useMemo(() => {
-    const cleanQuery = query.trim().toLowerCase();
+    const cleanQuery = query.trim();
     if (!cleanQuery) return [];
 
     return students
-      .filter((student) => {
-        // Status filter
-        if (!isMatchStatus(student, statusFilter)) return false;
-
-        // Name
-        if (student.name.toLowerCase().includes(cleanQuery)) return true;
-        // Reg No / Roll No
-        if (student.regNo.toLowerCase().includes(cleanQuery)) return true;
-        // Father Name
-        if (student.fatherName.toLowerCase().includes(cleanQuery)) return true;
-        // Phones
-        if (student.fatherPhone?.toLowerCase().includes(cleanQuery)) return true;
-        if (student.motherPhone?.toLowerCase().includes(cleanQuery)) return true;
-        if (student.mobileNumber?.toLowerCase().includes(cleanQuery)) return true;
-        // Student ID / Birth Cert. No.
-        if (student.studentNationalId?.toLowerCase().includes(cleanQuery)) return true;
-        if (student.fatherNationalId?.toLowerCase().includes(cleanQuery)) return true;
-        // Class Name
-        const className = classMap.get(student.classId)?.toLowerCase() || '';
-        if (className.includes(cleanQuery)) return true;
-        // Family
-        const famName = familyMap.get(student.familyId || '')?.toLowerCase() || '';
-        if (famName.includes(cleanQuery)) return true;
-
-        return false;
-      })
+      .filter((student) => isMatchStatus(student, statusFilter) && matchesHeaderStudentQuery(student, cleanQuery))
       .slice(0, 10); // Top 10 matches
-  }, [students, query, classMap, familyMap, statusFilter]);
+  }, [students, query, statusFilter]);
 
   // Recent students objects filtered by status
   const recentStudents = useMemo(() => {
@@ -253,7 +211,7 @@ export const GlobalStudentSearch: React.FC<GlobalStudentSearchProps> = ({
             }}
             onFocus={() => setIsOpen(true)}
             onKeyDown={handleKeyDown}
-            placeholder="Search students by name, roll no, father name, class..."
+            placeholder="Search students by name or reg #..."
             className="w-full pl-9 pr-20 py-2 bg-white/95 hover:bg-white focus:bg-white text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 rounded-xl border border-slate-200/90 shadow-2xs hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-600 transition-all font-medium"
             autoComplete="off"
             spellCheck="false"
@@ -505,7 +463,7 @@ export const GlobalStudentSearch: React.FC<GlobalStudentSearchProps> = ({
                   <Sparkles className="w-5 h-5 mx-auto text-teal-500" />
                   <p className="text-xs font-medium text-slate-600">Quick Student Search</p>
                   <p className="text-[11px] text-slate-400">
-                    Type a student&apos;s name, roll number (e.g. 101), father&apos;s name, or class to jump to their profile.
+                    Type a student&apos;s name or reg # (e.g. 101) to jump to their profile. Use Power Search for other fields.
                   </p>
                 </div>
               )}

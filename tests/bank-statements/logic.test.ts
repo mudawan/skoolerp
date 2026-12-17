@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { extractFragments, scoreHistory, type FragmentMatchRow } from '../../server/bank-statements/fragments';
 import { scoreCandidate } from '../../server/bank-statements/suggest';
 import { inferPaymentMode } from '../../server/bank-statements/service';
-import { sortCashierPayments, type CashierDepositPayment } from '../../src/plugins/bank-statements/shared';
+import {
+  sortCashierPayments,
+  sortStatementRows,
+  type CashierDepositPayment,
+  type StatementTxRow,
+} from '../../src/plugins/bank-statements/shared';
 
 const v = (outstanding: number, over: object = {}) => ({
   voucherId: 'v', voucherNo: 'FE1', month: '2026-09', status: 'Issued', outstanding, payable: true, blockedReason: null, netDue: outstanding, ...over,
@@ -78,4 +83,83 @@ test('sortCashierPayments supports natural order by collection #, student ID, st
     sortCashierPayments(rows, 'amount', 'desc').map((r) => r.id),
     ['2', '1', '3']
   );
+});
+
+test('sortStatementRows supports clicking headers across parsed statement columns', () => {
+  const mk = (over: Partial<StatementTxRow> & { id: string; rowIndex: number }): StatementTxRow => ({
+    uploadId: 'u1',
+    date: '2026-11-10',
+    amount: 1000,
+    description: 'IBFT transfer',
+    reference: null,
+    balance: null,
+    status: 'pending',
+    studentId: null,
+    studentName: null,
+    studentRegNo: null,
+    studentClass: null,
+    studentStatus: null,
+    ignoreReason: null,
+    assignedByName: null,
+    assignedAt: null,
+    appliedByName: null,
+    appliedAt: null,
+    paymentMode: 'BankDeposit',
+    paymentModeGuessed: true,
+    matchedVia: null,
+    matchedVoucherNo: null,
+    collectionId: null,
+    collectionNo: null,
+    collectionMissing: false,
+    ...over,
+  });
+
+  const rows: StatementTxRow[] = [
+    mk({
+      id: 'a',
+      rowIndex: 2,
+      date: '2026-11-12',
+      amount: 5500,
+      description: 'Zebra deposit',
+      status: 'assigned',
+      studentName: 'Zainab',
+      paymentMode: 'BankDeposit',
+      duesAmount: 5000,
+      fineAmount: 500,
+    }),
+    mk({
+      id: 'b',
+      rowIndex: 0,
+      date: '2026-11-05',
+      amount: 3000,
+      description: 'Alpha transfer',
+      status: 'pending',
+      studentName: null,
+      paymentMode: 'OnlineTransfer',
+    }),
+    mk({
+      id: 'c',
+      rowIndex: 1,
+      date: '2026-11-09',
+      amount: 4000,
+      description: 'Middle fee',
+      status: 'assigned',
+      studentName: 'Ali',
+      paymentMode: 'OnlineTransfer',
+      duesAmount: 4000,
+      fineAmount: 0,
+    }),
+  ];
+
+  assert.deepEqual(sortStatementRows(rows, null, 'asc', 'open').map((r) => r.id), ['a', 'b', 'c']);
+  assert.deepEqual(sortStatementRows(rows, 'rowIndex', 'asc', 'open').map((r) => r.id), ['b', 'c', 'a']);
+  assert.deepEqual(sortStatementRows(rows, 'date', 'asc', 'open').map((r) => r.id), ['b', 'c', 'a']);
+  assert.deepEqual(sortStatementRows(rows, 'amount', 'desc', 'open').map((r) => r.id), ['a', 'c', 'b']);
+  assert.deepEqual(sortStatementRows(rows, 'narration', 'asc', 'open').map((r) => r.id), ['b', 'c', 'a']);
+  // Blank/unassigned allocations always sort last
+  assert.deepEqual(sortStatementRows(rows, 'allocation', 'asc', 'open').map((r) => r.id), ['c', 'a', 'b']);
+  assert.deepEqual(sortStatementRows(rows, 'allocation', 'desc', 'open').map((r) => r.id), ['a', 'c', 'b']);
+  assert.deepEqual(sortStatementRows(rows, 'paymentMode', 'asc', 'open').map((r) => r.id), ['a', 'b', 'c']);
+  assert.deepEqual(sortStatementRows(rows, 'fee', 'asc', 'open').map((r) => r.id), ['c', 'a', 'b']);
+  assert.deepEqual(sortStatementRows(rows, 'fine', 'desc', 'open').map((r) => r.id), ['a', 'c', 'b']);
 });

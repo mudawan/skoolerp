@@ -13,6 +13,7 @@ export function isTabAllowedFor(
       case 'dashboard':
         return hasPermission('dashboard.view');
       case 'students':
+      case 'studentSearch':
         return hasPermission('students.view');
       case 'families':
         return hasPermission('families.view');

@@ -31,17 +31,21 @@ import { StudentAvatar } from '../../components/StudentAvatar';
 import { BankScanModal } from './BankScanModal';
 import { CashierDepositModal } from './CashierDepositModal';
 import { ConfirmModal } from '../../components/ConfirmModal';
+import { SortableTh } from '../../components/SortableTh';
+import { useSortState } from '../../hooks/useTableSort';
 import { THEME_COLOR_PRESETS } from '../../utils/themeConfig';
 import { formatCurrency, formatMonthName } from '../../utils/feeMath';
 import { bsApi, fileToBase64 } from './api';
-import type {
-  ApplyPreview,
-  CashierUndeposited,
-  DeletePlan,
-  PaymentMode,
-  StatementTxRow,
-  StatementUploadSummary,
-  Suggestion,
+import {
+  sortStatementRows,
+  type ApplyPreview,
+  type CashierUndeposited,
+  type DeletePlan,
+  type PaymentMode,
+  type StatementTxRow,
+  type StatementTxSortField,
+  type StatementUploadSummary,
+  type Suggestion,
 } from './shared';
 import { NumericInput } from '../../components/NumericInput';
 
@@ -89,6 +93,14 @@ export const BankStatementsView: React.FC = () => {
   const [focus, setFocus] = useState(0);
   const [busyTx, setBusyTx] = useState<string | null>(null);
   const [filterText, setFilterText] = useState('');
+  const { sort, toggleSort } = useSortState();
+  const handleHeaderSort = useCallback(
+    (key: string) => {
+      toggleSort(key);
+      setFocus(0);
+    },
+    [toggleSort]
+  );
 
   // Picker drawer
   const [pickerTx, setPickerTx] = useState<StatementTxRow | null>(null);
@@ -483,13 +495,15 @@ export const BankStatementsView: React.FC = () => {
   // ------------------------------------------------------------------ keyboard
   const visible = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((r) =>
-      `${r.description} ${r.reference || ''} ${r.studentName || ''} ${r.studentRegNo || ''} ${r.amount}`
-        .toLowerCase()
-        .includes(q)
-    );
-  }, [rows, filterText]);
+    const filtered = !q
+      ? rows
+      : rows.filter((r) =>
+          `${r.description} ${r.reference || ''} ${r.studentName || ''} ${r.studentRegNo || ''} ${r.amount}`
+            .toLowerCase()
+            .includes(q)
+        );
+    return sortStatementRows(filtered, (sort.key as StatementTxSortField | null) ?? null, sort.dir, tab);
+  }, [rows, filterText, sort.key, sort.dir, tab]);
 
   useEffect(() => {
     if (focus > visible.length - 1) setFocus(Math.max(0, visible.length - 1));
@@ -1094,16 +1108,20 @@ export const BankStatementsView: React.FC = () => {
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="bg-slate-50/90 text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
                       <tr>
-                        <th className="px-3 py-3 font-bold w-12 text-center">#</th>
-                        <th className="px-4 py-3 font-bold w-28">Date</th>
-                        <th className="px-4 py-3 font-bold text-right w-32">Amount</th>
-                        <th className="px-4 py-3 font-bold min-w-[240px]">Bank Narration &amp; Ref</th>
-                        <th className="px-4 py-3 font-bold min-w-[320px]">
-                          {tab === 'open' ? 'Student Allocation' : tab === 'applied' ? 'Receipt & Allocation' : tab === 'deposit' ? 'Cashier Deposit' : 'Ignore Reason'}
-                        </th>
-                        <th className="px-3 py-3 font-bold min-w-[150px]">Payment Method</th>
-                        <th className="px-3 py-3 font-bold text-right w-28">Fee</th>
-                        <th className="px-3 py-3 font-bold text-right w-24">Fine</th>
+                        <SortableTh label="#" sortKey="rowIndex" sort={sort} onSort={handleHeaderSort} className="px-3 py-3 font-bold w-12 text-center" />
+                        <SortableTh label="Date" sortKey="date" sort={sort} onSort={handleHeaderSort} className="px-4 py-3 font-bold w-28" />
+                        <SortableTh label="Amount" sortKey="amount" sort={sort} onSort={handleHeaderSort} className="px-4 py-3 font-bold text-right w-32" />
+                        <SortableTh label="Bank Narration & Ref" sortKey="narration" sort={sort} onSort={handleHeaderSort} className="px-4 py-3 font-bold min-w-[240px]" />
+                        <SortableTh
+                          label={tab === 'open' ? 'Student Allocation' : tab === 'applied' ? 'Receipt & Allocation' : tab === 'deposit' ? 'Cashier Deposit' : 'Ignore Reason'}
+                          sortKey="allocation"
+                          sort={sort}
+                          onSort={handleHeaderSort}
+                          className="px-4 py-3 font-bold min-w-[320px]"
+                        />
+                        <SortableTh label="Payment Method" sortKey="paymentMode" sort={sort} onSort={handleHeaderSort} className="px-3 py-3 font-bold min-w-[150px]" />
+                        <SortableTh label="Fee" sortKey="fee" sort={sort} onSort={handleHeaderSort} className="px-3 py-3 font-bold text-right w-28" />
+                        <SortableTh label="Fine" sortKey="fine" sort={sort} onSort={handleHeaderSort} className="px-3 py-3 font-bold text-right w-24" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">

@@ -969,7 +969,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onNavigateToLedger }
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search by student name, reg #, father name, National ID, mobile, Student ID..."
+            placeholder="Search by student name, reg #, father name, National ID, mobile..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
@@ -1662,7 +1662,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onNavigateToLedger }
                         <SortableTh label="Discount" sortKey="discount" sort={previewSort} onSort={togglePreviewSort} />
                         <SortableTh label="Gender" sortKey="gender" sort={previewSort} onSort={togglePreviewSort} />
                         <SortableTh label="DOB" sortKey="dob" sort={previewSort} onSort={togglePreviewSort} />
-                        <SortableTh label="Birth Cert. No." sortKey="studentNationalId" sort={previewSort} onSort={togglePreviewSort} />
+                        <SortableTh label="Student's National ID" sortKey="studentNationalId" sort={previewSort} onSort={togglePreviewSort} />
                         <SortableTh label="Status" sortKey="status" sort={previewSort} onSort={togglePreviewSort} />
                       </tr>
                     </thead>

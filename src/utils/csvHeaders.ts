@@ -81,7 +81,7 @@ export const STUDENT_CSV: CsvSpec<StudentCsvKey> = {
     discount: 'Discount in Fee',
     gender: 'Gender',
     dob: 'Date of Birth',
-    studentId: 'Student ID / Birth Cert. No.',
+    studentId: "Student's National ID",
     mobile: 'Mobile Number',
     address: 'Address',
     fatherName: CSV_FATHER_NAME,

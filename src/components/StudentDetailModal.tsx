@@ -429,7 +429,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                 <span className="font-bold text-slate-900 text-xs">{student.gender || 'Not specified'}</span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 font-bold uppercase block">Student ID / Birth Cert. No.</span>
+                <span className="text-[10px] text-slate-400 font-bold uppercase block">Student&apos;s National ID</span>
                 <span className="font-mono font-semibold text-slate-800 text-xs">
                   {student.studentNationalId || 'Not provided'}
                 </span>

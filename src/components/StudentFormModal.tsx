@@ -797,10 +797,10 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
                 </select>
               </div>
 
-              {/* Student ID / Birth Cert. No. */}
+              {/* Student's National ID */}
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Student ID / Birth Cert. No.
+                  Student&apos;s National ID
                 </label>
                 <input
                   type="text"

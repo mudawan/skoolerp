@@ -36,6 +36,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Receipt,
+  Search,
   Settings,
   Shield,
   Sliders,
@@ -159,6 +160,11 @@ export const VerticalSidebar: React.FC<VerticalSidebarProps> = ({
           id: 'students',
           label: 'Students',
           icon: Users,
+        },
+        {
+          id: 'studentSearch',
+          label: 'Power Search',
+          icon: Search,
         },
         {
           id: 'families',

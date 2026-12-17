@@ -133,7 +133,7 @@ export interface Student {
   // 2. Other Information
   dob: string; // Date of Birth
   gender?: 'Male' | 'Female' | ''; // Gender
-  studentNationalId?: string; // Student ID / Birth Cert. No.
+  studentNationalId?: string; // Student's National ID
   familyId?: string; // Family
   address?: string; // Address
 
@@ -365,6 +365,7 @@ export interface MonthClosureStatus {
 export type ActiveTab =
   | 'dashboard'
   | 'students'
+  | 'studentSearch'
   | 'families'
   | 'classes'
   | 'vouchers'

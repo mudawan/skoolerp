@@ -228,3 +228,68 @@ export interface CashierUndeposited {
   total: number;
   oldestDate: string | null;
 }
+
+export type StatementTxTab = 'open' | 'applied' | 'deposit' | 'ignored';
+export type StatementTxSortField = 'rowIndex' | 'date' | 'amount' | 'narration' | 'allocation' | 'paymentMode' | 'fee' | 'fine';
+
+const PAYMENT_MODE_LABEL: Record<PaymentMode, string> = {
+  BankDeposit: 'Bank Deposit',
+  OnlineTransfer: 'Online Transfer',
+  SchoolCashier: 'School Cashier',
+};
+
+const statementColumnValue = (
+  tx: StatementTxRow,
+  field: StatementTxSortField,
+  tab: StatementTxTab
+): string | number | null => {
+  switch (field) {
+    case 'rowIndex':
+      return tx.rowIndex;
+    case 'date':
+      return tx.date || null;
+    case 'amount':
+      return tx.amount;
+    case 'narration':
+      return (tx.description || tx.reference || '').trim() || null;
+    case 'allocation':
+      if (tab === 'open') return tx.studentName || null;
+      if (tab === 'applied') return tx.studentName || tx.collectionNo || null;
+      if (tab === 'deposit') return tx.deposit?.date || tx.ignoreReason || null;
+      return tx.ignoreReason || 'Excluded from fee collections';
+    case 'paymentMode':
+      return tab === 'ignored' ? null : PAYMENT_MODE_LABEL[tx.paymentMode] || tx.paymentMode;
+    case 'fee':
+      return tx.status === 'assigned' || tx.status === 'applied' ? tx.duesAmount ?? tx.amount : null;
+    case 'fine':
+      return tx.status === 'assigned' || tx.status === 'applied' ? tx.fineAmount ?? 0 : null;
+  }
+};
+
+/** Sort parsed bank statement transaction rows without mutating the input array. */
+export function sortStatementRows<T extends StatementTxRow>(
+  rows: readonly T[],
+  field: StatementTxSortField | null,
+  dir: CashierPaymentSortDir = 'asc',
+  tab: StatementTxTab = 'open'
+): T[] {
+  if (!field) return [...rows];
+  return [...rows].sort((a, b) => {
+    const av = statementColumnValue(a, field, tab);
+    const bv = statementColumnValue(b, field, tab);
+    const aEmpty = av === null || av === undefined || av === '';
+    const bEmpty = bv === null || bv === undefined || bv === '';
+    if (aEmpty && bEmpty) return a.rowIndex - b.rowIndex;
+    if (aEmpty) return 1;
+    if (bEmpty) return -1;
+    let cmp: number;
+    if (typeof av === 'number' && typeof bv === 'number') {
+      cmp = dir === 'asc' ? av - bv : bv - av;
+    } else {
+      cmp = compareText(String(av), String(bv), dir);
+    }
+    if (cmp !== 0) return cmp;
+    return a.rowIndex - b.rowIndex;
+  });
+}
+

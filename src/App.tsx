@@ -4,6 +4,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { VerticalSidebar } from './components/VerticalSidebar';
 import { DashboardView } from './components/DashboardView';
 import { StudentsView } from './components/StudentsView';
+import { StudentPowerSearchView } from './components/StudentPowerSearchView';
 import { FamiliesView } from './components/FamiliesView';
 import { ClassesView } from './components/ClassesView';
 import { VouchersView } from './components/VouchersView';
@@ -70,6 +71,7 @@ function MainApp() {
   const allTabs: ActiveTab[] = [
     'dashboard',
     'students',
+    'studentSearch',
     'families',
     'classes',
     'vouchers',
@@ -306,6 +308,7 @@ function MainApp() {
                 />
               )}
               {activeTab === 'students' && <StudentsView onNavigateToLedger={handleNavigateToLedger} />}
+              {activeTab === 'studentSearch' && <StudentPowerSearchView onNavigateToLedger={handleNavigateToLedger} />}
               {activeTab === 'families' && <FamiliesView />}
               {activeTab === 'classes' && <ClassesView />}
               {activeTab === 'vouchers' && <VouchersView />}

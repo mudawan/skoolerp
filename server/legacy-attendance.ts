@@ -1,5 +1,5 @@
 import type express from 'express';
-import { ATTENDANCE_MARK_WINDOW_DAYS } from '../src/utils/attendance';
+import { ATTENDANCE_MARK_WINDOW_DAYS, WEEKDAY_NAMES, HOLIDAY_TYPES } from '../src/utils/attendance';
 
 export function buildLegacyAttendanceHtml(): string {
   return `<!DOCTYPE html>
@@ -109,17 +109,9 @@ export function buildLegacyAttendanceHtml(): string {
       padding: 24px;
       box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
     }
-    .login-card-head {
-      background-color: #0f172a;
-      border: 1px solid #334155;
-      -webkit-border-radius: 14px;
-      border-radius: 14px;
-      padding: 8px 12px;
-      margin-bottom: 20px;
+    .login-server-status-wrap {
       text-align: center;
-      font-size: 12px;
-      font-weight: 700;
-      color: #ffffff;
+      margin-top: 14px;
     }
     .login-alert {
       margin-bottom: 16px;
@@ -247,13 +239,83 @@ export function buildLegacyAttendanceHtml(): string {
     }
     .mobile-bar-left {
       float: left;
-      max-width: 72%;
+      max-width: 50%;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .mobile-bar-right {
       float: right;
+      white-space: nowrap;
+    }
+    @media (min-width: 480px) {
+      .mobile-bar-left {
+        max-width: 62%;
+      }
+    }
+    .server-status-badge {
+      display: inline-block;
+      vertical-align: middle;
+      padding: 4px 10px;
+      -webkit-border-radius: 999px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background-color: #f1f5f9;
+      color: #475569;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .server-status-dot {
+      display: inline-block;
+      vertical-align: middle;
+      width: 7px;
+      height: 7px;
+      margin-right: 5px;
+      -webkit-border-radius: 999px;
+      border-radius: 999px;
+      background-color: #94a3b8;
+    }
+    .server-status-text {
+      display: inline-block;
+      vertical-align: middle;
+    }
+    .server-status-online {
+      background-color: #ecfdf5;
+      border-color: #a7f3d0;
+      color: #065f46;
+    }
+    .server-status-online .server-status-dot {
+      background-color: #10b981;
+    }
+    .server-status-offline {
+      background-color: #fff1f2;
+      border-color: #fecdd3;
+      color: #9f1239;
+    }
+    .server-status-offline .server-status-dot {
+      background-color: #f43f5e;
+    }
+    .server-status-saving {
+      background-color: #fffbeb;
+      border-color: #fde68a;
+      color: #92400e;
+    }
+    .server-status-saving .server-status-dot {
+      background-color: #f59e0b;
+    }
+    .server-status-checking {
+      background-color: #f1f5f9;
+      border-color: #cbd5e1;
+      color: #475569;
+    }
+    .server-status-checking .server-status-dot {
+      background-color: #94a3b8;
+    }
+    .mobile-status-badge {
+      margin-right: 6px;
+      padding: 3px 8px;
     }
     .menu-btn {
       display: inline-block;
@@ -462,6 +524,17 @@ export function buildLegacyAttendanceHtml(): string {
     }
     .page-header {
       padding: 20px 22px;
+      overflow: hidden;
+    }
+    .page-header-status {
+      display: none;
+    }
+    @media (min-width: 900px) {
+      .page-header-status {
+        display: block;
+        float: right;
+        margin-left: 12px;
+      }
     }
     .page-title {
       margin: 0;
@@ -757,6 +830,147 @@ export function buildLegacyAttendanceHtml(): string {
       font-size: 11px;
       color: #64748b;
     }
+    .banner-ok {
+      background-color: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+      -webkit-border-radius: 12px;
+      border-radius: 12px;
+      margin-bottom: 14px;
+    }
+    .cal-sec-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid #e2e8f0;
+      overflow: hidden;
+    }
+    .cal-sec-title {
+      float: left;
+      margin: 0;
+      font-size: 14px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .cal-sec-pill {
+      float: right;
+    }
+    .cal-sec-body {
+      padding: 16px 18px;
+    }
+    .cal-note {
+      margin: 10px 0 0 0;
+      font-size: 11px;
+      color: #64748b;
+      line-height: 1.5;
+    }
+    .cal-day-btn {
+      display: inline-block;
+      height: 34px;
+      padding: 0 11px;
+      margin: 0 6px 6px 0;
+      border: 1px solid #cbd5e1;
+      background-color: #ffffff;
+      color: #475569;
+      -webkit-border-radius: 10px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .cal-day-btn.on {
+      background-color: #f0fdfa;
+      border-color: #14b8a6;
+      color: #134e4a;
+    }
+    table.cal-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 5px;
+      table-layout: fixed;
+    }
+    table.cal-table th {
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: #64748b;
+      padding: 4px 0;
+    }
+    table.cal-table td {
+      vertical-align: top;
+      padding: 0;
+    }
+    .cal-cell {
+      display: block;
+      width: 100%;
+      min-height: 58px;
+      padding: 6px 7px;
+      text-align: left;
+      border: 1px solid #e2e8f0;
+      -webkit-border-radius: 8px;
+      border-radius: 8px;
+      background-color: #ffffff;
+      color: #1e293b;
+      overflow: hidden;
+    }
+    .cal-cell-off {
+      background-color: #f1f5f9;
+      border-color: #e2e8f0;
+      color: #64748b;
+    }
+    .cal-cell-hol {
+      background-color: #fffbeb;
+      border-color: #fde68a;
+      color: #78350f;
+    }
+    .cal-cell-spc {
+      background-color: #f0f9ff;
+      border-color: #bae6fd;
+      color: #0c4a6e;
+    }
+    .cal-cell-pre {
+      background-color: #f8fafc;
+      border-style: dashed;
+      border-color: #e2e8f0;
+      color: #cbd5e1;
+    }
+    .cal-cell-top {
+      overflow: hidden;
+    }
+    .cal-cell-num {
+      float: left;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .cal-cell-tag {
+      float: right;
+      font-size: 9px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .cal-cell-name {
+      display: block;
+      margin-top: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cal-sel-bar {
+      padding: 12px 18px;
+      border-top: 1px solid #e2e8f0;
+      background-color: #f8fafc;
+      -webkit-border-bottom-left-radius: 16px;
+      -webkit-border-bottom-right-radius: 16px;
+      border-bottom-left-radius: 16px;
+      border-bottom-right-radius: 16px;
+    }
+    .hol-row {
+      padding: 12px 18px;
+      border-bottom: 1px solid #f1f5f9;
+      overflow: hidden;
+    }
+    .hol-row:last-child {
+      border-bottom: 0;
+    }
   </style>
 </head>
 <body>
@@ -777,7 +991,6 @@ export function buildLegacyAttendanceHtml(): string {
       </div>
 
       <div class="login-card">
-        <div class="login-card-head">Sign In</div>
         <div id="login-error" class="login-alert login-alert-error hidden"></div>
         <div id="login-success" class="login-alert login-alert-ok hidden"></div>
 
@@ -841,6 +1054,12 @@ export function buildLegacyAttendanceHtml(): string {
           <button type="button" id="pw-cancel-btn" class="login-cancel">Cancel</button>
         </form>
       </div>
+
+      <div class="login-server-status-wrap">
+        <span id="login-server-status" class="server-status-badge server-status-checking" title="Checking server status...">
+          <span class="server-status-dot"></span><span class="server-status-text">Checking server...</span>
+        </span>
+      </div>
     </div>
   </div>
 
@@ -858,6 +1077,9 @@ export function buildLegacyAttendanceHtml(): string {
         <span id="mobile-school-name" class="mobile-school-name">School Portal</span>
       </div>
       <div class="mobile-bar-right">
+        <span id="mobile-server-status" class="server-status-badge server-status-checking mobile-status-badge" title="Checking server status...">
+          <span class="server-status-dot"></span><span class="server-status-text">Checking...</span>
+        </span>
         <button type="button" id="mobile-signout-btn" class="mobile-signout-btn">Sign Out</button>
       </div>
     </div>
@@ -890,6 +1112,11 @@ export function buildLegacyAttendanceHtml(): string {
 
     <main class="main-area">
       <div class="card page-header">
+        <div class="page-header-status">
+          <span id="desktop-server-status" class="server-status-badge server-status-checking" title="Checking server status...">
+            <span class="server-status-dot"></span><span class="server-status-text">Checking...</span>
+          </span>
+        </div>
         <h2 class="page-title">
           <span id="header-icon" class="page-title-icon">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -904,6 +1131,7 @@ export function buildLegacyAttendanceHtml(): string {
         <div id="report-subtabs" class="report-subtabs hidden"></div>
       </div>
 
+      <div id="offline-banner" class="banner banner-error hidden"></div>
       <div id="global-error" class="banner banner-error hidden"></div>
       <div id="workspace-root"></div>
     </main>
@@ -919,6 +1147,8 @@ export function buildLegacyAttendanceHtml(): string {
     'use strict';
 
     var MARK_WINDOW_DAYS = ${ATTENDANCE_MARK_WINDOW_DAYS};
+    var WEEKDAY_NAMES = ${JSON.stringify(WEEKDAY_NAMES)};
+    var HOLIDAY_TYPES = ${JSON.stringify(HOLIDAY_TYPES)};
     var STATUSES = ['Present', 'Absent', 'Late', 'Leave'];
     var STATUS_SHORT = { Present: 'P', Absent: 'A', Late: 'L', Leave: 'V' };
     var PRESETS = {
@@ -935,7 +1165,8 @@ export function buildLegacyAttendanceHtml(): string {
       today:     { title: 'Day Overview',          subtitle: 'See which classes have taken attendance on a day, with totals per class.' },
       register:  { title: 'Attendance Register',   subtitle: 'Day-by-day register of a class for a month or any date range, with totals and percentage.' },
       absentees: { title: 'Frequent Absentees',    subtitle: 'Students with the most absences, or the longest runs of absences in a row.' },
-      trends:    { title: 'Attendance Trends',     subtitle: 'Attendance percentage by week or month, for the whole school or one class.' }
+      trends:    { title: 'Attendance Trends',     subtitle: 'Attendance percentage by week or month, for the whole school or one class.' },
+      calendar:  { title: 'Attendance Calendar',   subtitle: 'Weekly off days, holidays and special working days.' }
     };
 
     var state = {
@@ -953,6 +1184,7 @@ export function buildLegacyAttendanceHtml(): string {
       dirty: false,
       loading: false,
       saving: false,
+      serverStatus: 'checking',
       notice: '',
       error: '',
       confirmClear: false,
@@ -969,7 +1201,22 @@ export function buildLegacyAttendanceHtml(): string {
       trTo: isoToday(),
       trClass: '',
       trBy: 'week',
-      trendRows: []
+      trendRows: [],
+      calMonth: isoToday().slice(0, 7),
+      calData: null,
+      calLocks: [],
+      selDay: isoToday(),
+      calDayReason: '',
+      calStartDraft: '',
+      calStartTouched: false,
+      calOffDraft: [0],
+      calOffTouched: false,
+      calRFrom: isoToday(),
+      calRTo: isoToday(),
+      calRName: '',
+      calRType: 'School',
+      calBusy: false,
+      confirmHolidayKey: ''
     };
 
     function pad2(n) {
@@ -1040,6 +1287,7 @@ export function buildLegacyAttendanceHtml(): string {
     function canAccessTab(tabName) {
       if (tabName === 'mark') return hasPerm('attendance.mark') || hasPerm('attendance.view');
       if (tabName === 'today') return hasPerm('attendance.mark') || hasPerm('attendance.view') || hasPerm('attendance.report') || hasPerm('attendance.manage');
+      if (tabName === 'calendar') return hasPerm('attendance.manage');
       return hasPerm('attendance.report') || hasPerm('attendance.manage');
     }
 
@@ -1094,6 +1342,7 @@ export function buildLegacyAttendanceHtml(): string {
       xhr.onreadystatechange = function () {
         if (xhr.readyState !== 4) return;
         if (xhr.status === 0) {
+          setServerStatus('offline');
           setTimeout(function () {
             done({ status: 0, message: 'Network error. Please check your connection to the server.' }, null, 0);
           }, 50);
@@ -1106,19 +1355,117 @@ export function buildLegacyAttendanceHtml(): string {
           data = null;
         }
         if (xhr.status >= 200 && xhr.status < 300) {
+          setServerStatus('online');
           done(null, data, xhr.status);
         } else {
+          if (xhr.status === 502 || xhr.status === 503 || xhr.status === 504) {
+            setServerStatus('offline');
+          }
           var msg = (data && (data.error || data.message)) || ('Request failed (' + xhr.status + ')');
           done({ status: xhr.status, message: msg, code: data && data.code }, data, xhr.status);
         }
       };
       xhr.onerror = function () {
+        setServerStatus('offline');
         done({ status: 0, message: 'Network error. Please check your connection to the server.' }, null, 0);
       };
       xhr.ontimeout = function () {
+        setServerStatus('offline');
         done({ status: 0, message: 'Server request timed out. Please try again.' }, null, 0);
       };
       xhr.send(body !== null && body !== undefined ? JSON.stringify(body) : null);
+    }
+
+    function applyStatusBadge(elNode, extraClass, statusClass, text, title) {
+      if (!elNode) return;
+      elNode.className = 'server-status-badge ' + statusClass + (extraClass ? (' ' + extraClass) : '');
+      elNode.title = title;
+      var textNode = elNode.getElementsByClassName ? elNode.getElementsByClassName('server-status-text')[0] : null;
+      if (textNode) {
+        textNode.textContent = text;
+      }
+    }
+
+    function renderServerStatus() {
+      var isBusy = (state.saving || state.calBusy) && state.serverStatus !== 'offline';
+      var statusClass = 'server-status-checking';
+      var shortLabel = 'Checking...';
+      var loginLabel = 'Checking server...';
+      var title = 'Checking server status...';
+
+      if (isBusy) {
+        statusClass = 'server-status-saving';
+        shortLabel = 'Saving...';
+        loginLabel = 'Saving...';
+        title = 'Saving to the server...';
+      } else if (state.serverStatus === 'offline') {
+        statusClass = 'server-status-offline';
+        shortLabel = 'Offline';
+        loginLabel = 'Server Offline';
+        title = 'Server Offline - Check network connection. Modifications are paused until reconnected.';
+      } else if (state.serverStatus === 'online') {
+        statusClass = 'server-status-online';
+        shortLabel = 'Online';
+        loginLabel = 'Server Online';
+        title = 'Connected - All records saved in real time';
+      }
+
+      applyStatusBadge(document.getElementById('mobile-server-status'), 'mobile-status-badge', statusClass, shortLabel, title);
+      applyStatusBadge(document.getElementById('desktop-server-status'), '', statusClass, shortLabel, title);
+      applyStatusBadge(document.getElementById('login-server-status'), '', statusClass, loginLabel, title);
+
+      var offlineBanner = document.getElementById('offline-banner');
+      if (offlineBanner) {
+        if (state.serverStatus === 'offline') {
+          offlineBanner.textContent = 'Server Connection Lost: The server is currently offline or unreachable. Modifications cannot be saved until the connection is restored.';
+          offlineBanner.className = 'banner banner-error';
+        } else {
+          offlineBanner.textContent = '';
+          offlineBanner.className = 'banner banner-error hidden';
+        }
+      }
+    }
+
+    function setServerStatus(next) {
+      if (state.serverStatus === next) return;
+      state.serverStatus = next;
+      renderServerStatus();
+    }
+
+    function checkServerHealth() {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', '/api/health', true);
+      xhr.withCredentials = true;
+      try { xhr.timeout = 8000; } catch (e) {}
+      xhr.setRequestHeader('Accept', 'application/json');
+      if (state.token) {
+        xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
+      }
+      if (state.user && state.user.institutionId) {
+        xhr.setRequestHeader('X-Institution-Id', state.user.institutionId);
+      }
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState !== 4) return;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          var payload = null;
+          try {
+            payload = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+          } catch (e) {
+            payload = null;
+          }
+          var healthy = payload && payload.status === 'ok' && (!payload.database || payload.database.healthy !== false);
+          setServerStatus(healthy ? 'online' : 'offline');
+        } else {
+          setServerStatus('offline');
+        }
+      };
+      xhr.onerror = function () {
+        setServerStatus('offline');
+      };
+      xhr.ontimeout = function () {
+        setServerStatus('offline');
+      };
+      xhr.send(null);
     }
 
     function showScreen(name) {
@@ -1216,6 +1563,9 @@ export function buildLegacyAttendanceHtml(): string {
           isReportGroup: true,
           label: (hasPerm('attendance.report') || hasPerm('attendance.manage')) ? 'Attendance Reports' : 'Day Overview'
         });
+      }
+      if (canAccessTab('calendar')) {
+        items.push({ id: 'calendar', label: 'Attendance Calendar' });
       }
 
       for (var i = 0; i < items.length; i++) {
@@ -1983,14 +2333,555 @@ export function buildLegacyAttendanceHtml(): string {
       root.appendChild(card);
     }
 
+    function calHolidayOn(d) {
+      var list = (state.calData && state.calData.holidays) || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].date === d) return list[i];
+      }
+      return null;
+    }
+
+    function calWorkingOn(d) {
+      var list = (state.calData && state.calData.workingDays) || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].date === d) return list[i];
+      }
+      return null;
+    }
+
+    function calDayKind(d) {
+      if (calHolidayOn(d)) return 'holiday';
+      var offs = (state.calData && state.calData.offDays) || [];
+      var wd = weekdayOf(d);
+      var isOff = false;
+      for (var i = 0; i < offs.length; i++) {
+        if (Number(offs[i]) === wd) { isOff = true; break; }
+      }
+      if (isOff) return calWorkingOn(d) ? 'special-working' : 'weekly-off';
+      return 'working';
+    }
+
+    function calBuildHolidayGroups() {
+      var raw = ((state.calData && state.calData.holidays) || []).slice();
+      raw.sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+      var out = [];
+      for (var i = 0; i < raw.length; i++) {
+        var h = raw[i];
+        var last = out.length > 0 ? out[out.length - 1] : null;
+        if (last && last.name === h.name && last.type === h.type && shiftIsoDay(last.to, 1) === h.date) {
+          last.to = h.date;
+          last.count += 1;
+        } else {
+          out.push({ from: h.date, to: h.date, name: h.name, type: h.type || 'School', count: 1 });
+        }
+      }
+      return out;
+    }
+
+    function renderCalendarTab(root) {
+      var p = getPreset();
+      var canManage = hasPerm('attendance.manage');
+      var todayStr = isoToday();
+
+      if (state.notice) {
+        root.appendChild(el('div', 'banner banner-ok', state.notice));
+      }
+
+      // Section 1: Attendance start date
+      var c1 = el('div', 'card');
+      var h1 = el('div', 'cal-sec-head');
+      h1.appendChild(el('h3', 'cal-sec-title', 'Attendance start date'));
+      var startVal = state.calData && state.calData.startDate;
+      var p1 = el('span', 'chip cal-sec-pill ' + (startVal ? 'chip-present' : 'chip-muted'), startVal ? ('Counting from ' + startVal) : 'No start cutoff');
+      h1.appendChild(p1);
+      c1.appendChild(h1);
+
+      var b1 = el('div', 'cal-sec-body');
+      var sWrap = el('span', 'toolbar-item');
+      var sInp = document.createElement('input');
+      sInp.type = 'date';
+      sInp.className = 'field-input';
+      sInp.value = state.calStartDraft || '';
+      sInp.onchange = function () {
+        state.calStartTouched = true;
+        state.calStartDraft = sInp.value || '';
+      };
+      sWrap.appendChild(sInp);
+      b1.appendChild(sWrap);
+
+      if (state.calStartDraft) {
+        var clrBtn = el('button', 'btn btn-sm toolbar-item', 'Clear');
+        clrBtn.type = 'button';
+        clrBtn.disabled = !canManage || state.calBusy;
+        clrBtn.onclick = function () {
+          state.calStartTouched = false;
+          state.calStartDraft = '';
+          runCalAction('PUT', '/api/attendance/settings', { startDate: null }, 'Attendance start date cleared.');
+        };
+        b1.appendChild(clrBtn);
+      }
+
+      var saveStartBtn = el('button', 'btn btn-sm btn-primary toolbar-item', 'Save');
+      saveStartBtn.type = 'button';
+      saveStartBtn.style.backgroundColor = p.primary;
+      saveStartBtn.style.borderColor = p.primary;
+      saveStartBtn.disabled = !canManage || state.calBusy;
+      saveStartBtn.onclick = function () {
+        var nextStart = state.calStartDraft || null;
+        state.calStartTouched = false;
+        runCalAction('PUT', '/api/attendance/settings', { startDate: nextStart }, nextStart ? 'Attendance start date saved.' : 'Attendance start date cleared.');
+      };
+      b1.appendChild(saveStartBtn);
+
+      b1.appendChild(el('p', 'cal-note', "The day the school starts using attendance in the app. Earlier dates cannot be marked and are not counted anywhere. A student who joined later starts on their own date (set in the student's profile; when none is set, the admission date applies)."));
+      c1.appendChild(b1);
+      root.appendChild(c1);
+
+      // Section 2: Attendance month lock
+      var locks = state.calLocks || [];
+      var isLocked = false;
+      var lockedList = [];
+      for (var li = 0; li < locks.length; li++) {
+        lockedList.push(locks[li].month);
+        if (locks[li].month === state.calMonth) isLocked = true;
+      }
+
+      var c2 = el('div', 'card');
+      var h2 = el('div', 'cal-sec-head');
+      h2.appendChild(el('h3', 'cal-sec-title', 'Attendance month lock'));
+      h2.appendChild(el('span', 'chip cal-sec-pill ' + (isLocked ? 'chip-absent' : 'chip-present'), state.calMonth + (isLocked ? ' is locked' : ' is open')));
+      c2.appendChild(h2);
+
+      var b2 = el('div', 'cal-sec-body');
+      var mItem2 = el('span', 'toolbar-item');
+      var mBox2 = el('span', 'field-box');
+      mBox2.appendChild(el('span', 'field-label', 'Month:'));
+      var mSel2 = document.createElement('select');
+      mSel2.className = 'field-select';
+      var months = recentMonthList();
+      for (var mi2 = 0; mi2 < months.length; mi2++) {
+        var o2 = document.createElement('option');
+        o2.value = months[mi2].value;
+        o2.textContent = months[mi2].label;
+        if (months[mi2].value === state.calMonth) o2.selected = true;
+        mSel2.appendChild(o2);
+      }
+      mSel2.onchange = function () {
+        state.calMonth = mSel2.value;
+        loadCalendar();
+      };
+      mBox2.appendChild(mSel2);
+      mItem2.appendChild(mBox2);
+      b2.appendChild(mItem2);
+
+      if (isLocked) {
+        var unBtn = el('button', 'btn btn-sm btn-danger toolbar-item', 'Unlock ' + state.calMonth);
+        unBtn.type = 'button';
+        unBtn.disabled = !canManage || state.calBusy;
+        unBtn.onclick = function () {
+          runCalAction('DELETE', '/api/attendance/locks/' + encodeURIComponent(state.calMonth), null, 'Attendance of ' + state.calMonth + ' reopened.');
+        };
+        b2.appendChild(unBtn);
+      } else {
+        var lkBtn = el('button', 'btn btn-sm toolbar-item', 'Lock ' + state.calMonth);
+        lkBtn.type = 'button';
+        lkBtn.style.backgroundColor = '#d97706';
+        lkBtn.style.borderColor = '#d97706';
+        lkBtn.style.color = '#ffffff';
+        lkBtn.disabled = !canManage || state.calBusy;
+        lkBtn.onclick = function () {
+          runCalAction('POST', '/api/attendance/locks', { month: state.calMonth }, 'Attendance of ' + state.calMonth + ' locked.');
+        };
+        b2.appendChild(lkBtn);
+      }
+
+      var lockNote = 'Once a month is locked, only people with the manage-attendance permission can change its attendance. This is separate from locking the fee books.';
+      if (lockedList.length > 0) lockNote += ' Locked now: ' + lockedList.join(', ') + '.';
+      b2.appendChild(el('p', 'cal-note', lockNote));
+      c2.appendChild(b2);
+      root.appendChild(c2);
+
+      // Section 3: Weekly off days
+      var c3 = el('div', 'card');
+      var h3 = el('div', 'cal-sec-head');
+      h3.appendChild(el('h3', 'cal-sec-title', 'Weekly off days'));
+      h3.appendChild(el('span', 'chip cal-sec-pill ' + (state.calOffTouched ? 'chip-late' : 'chip-muted'),
+        state.calOffTouched ? 'Unsaved changes' : (state.calOffDraft.length + ' ' + (state.calOffDraft.length === 1 ? 'day' : 'days') + ' off')));
+      c3.appendChild(h3);
+
+      var b3 = el('div', 'cal-sec-body');
+      var dRow = el('div', '');
+      for (var wi = 0; wi < WEEKDAY_NAMES.length; wi++) {
+        (function (idx, name) {
+          var checked = false;
+          for (var oi = 0; oi < state.calOffDraft.length; oi++) {
+            if (state.calOffDraft[oi] === idx) { checked = true; break; }
+          }
+          var db = el('button', 'cal-day-btn' + (checked ? ' on' : ''), name.slice(0, 3));
+          db.type = 'button';
+          db.title = name;
+          db.onclick = function () {
+            state.calOffTouched = true;
+            var next = [];
+            var found = false;
+            for (var k = 0; k < state.calOffDraft.length; k++) {
+              if (state.calOffDraft[k] === idx) found = true;
+              else next.push(state.calOffDraft[k]);
+            }
+            if (!found) next.push(idx);
+            state.calOffDraft = next;
+            renderWorkspace();
+          };
+          dRow.appendChild(db);
+        })(wi, WEEKDAY_NAMES[wi]);
+      }
+      var saveOffBtn = el('button', 'btn btn-sm btn-primary', 'Save');
+      saveOffBtn.type = 'button';
+      saveOffBtn.style.backgroundColor = p.primary;
+      saveOffBtn.style.borderColor = p.primary;
+      saveOffBtn.style.marginBottom = '6px';
+      saveOffBtn.disabled = !canManage || state.calBusy;
+      saveOffBtn.onclick = function () {
+        var copy = state.calOffDraft.slice();
+        state.calOffTouched = false;
+        runCalAction('PUT', '/api/attendance/settings', { offDays: copy }, 'Weekly off days saved.');
+      };
+      dRow.appendChild(saveOffBtn);
+      b3.appendChild(dRow);
+      b3.appendChild(el('p', 'cal-note', 'Closed on these days: attendance cannot be taken and they are not counted. A special working day can reopen any of them.'));
+      c3.appendChild(b3);
+      root.appendChild(c3);
+
+      // Section 4: Monthly Calendar
+      var days = daysInMonth(state.calMonth);
+      var mStats = { working: 0, off: 0, holiday: 0, special: 0 };
+      for (var dsi = 0; dsi < days.length; dsi++) {
+        var dk = calDayKind(days[dsi]);
+        if (dk === 'holiday') mStats.holiday += 1;
+        else if (dk === 'weekly-off') mStats.off += 1;
+        else if (dk === 'special-working') { mStats.working += 1; mStats.special += 1; }
+        else mStats.working += 1;
+      }
+
+      var c4 = el('div', 'card');
+      var bar4 = el('div', 'toolbar');
+      var mItem4 = el('span', 'toolbar-item');
+      var mBox4 = el('span', 'field-box');
+      mBox4.appendChild(el('span', 'field-label', 'Month:'));
+      var mSel4 = document.createElement('select');
+      mSel4.className = 'field-select';
+      for (var mi4 = 0; mi4 < months.length; mi4++) {
+        var o4 = document.createElement('option');
+        o4.value = months[mi4].value;
+        o4.textContent = months[mi4].label;
+        if (months[mi4].value === state.calMonth) o4.selected = true;
+        mSel4.appendChild(o4);
+      }
+      mSel4.onchange = function () {
+        state.calMonth = mSel4.value;
+        loadCalendar();
+      };
+      mBox4.appendChild(mSel4);
+      mItem4.appendChild(mBox4);
+      bar4.appendChild(mItem4);
+
+      var statsWrap = el('span', 'toolbar-item');
+      statsWrap.appendChild(buildStatusChip('chip-muted', 'Working ' + mStats.working));
+      statsWrap.appendChild(buildStatusChip('chip-muted', 'Weekly off ' + mStats.off));
+      statsWrap.appendChild(buildStatusChip('chip-late', 'Holiday ' + mStats.holiday));
+      statsWrap.appendChild(buildStatusChip('chip-leave', 'Special ' + mStats.special));
+      bar4.appendChild(statsWrap);
+      c4.appendChild(bar4);
+
+      var calBody = el('div', 'cal-sec-body');
+      var tblScroll = el('div', 'table-scroll');
+      var cTbl = el('table', 'cal-table');
+      var cHead = document.createElement('thead');
+      var cHtr = document.createElement('tr');
+      for (var wdi = 0; wdi < WEEKDAY_NAMES.length; wdi++) {
+        cHtr.appendChild(el('th', '', WEEKDAY_NAMES[wdi].slice(0, 3)));
+      }
+      cHead.appendChild(cHtr);
+      cTbl.appendChild(cHead);
+
+      var cBody = document.createElement('tbody');
+      var leadBlanks = weekdayOf(state.calMonth + '-01');
+      var rowTr = document.createElement('tr');
+      var colIdx = 0;
+      for (var bi = 0; bi < leadBlanks; bi++) {
+        rowTr.appendChild(document.createElement('td'));
+        colIdx++;
+      }
+      for (var cdi = 0; cdi < days.length; cdi++) {
+        if (colIdx === 7) {
+          cBody.appendChild(rowTr);
+          rowTr = document.createElement('tr');
+          colIdx = 0;
+        }
+        (function (d) {
+          var td = document.createElement('td');
+          var k = calDayKind(d);
+          var h = calHolidayOn(d);
+          var w = calWorkingOn(d);
+          var beforeStart = !!(state.calData && state.calData.startDate && d < state.calData.startDate);
+          var isSelected = state.selDay === d;
+          var isToday = d === todayStr;
+
+          var cls = 'cal-cell';
+          if (beforeStart) cls += ' cal-cell-pre';
+          else if (k === 'holiday') cls += ' cal-cell-hol';
+          else if (k === 'weekly-off') cls += ' cal-cell-off';
+          else if (k === 'special-working') cls += ' cal-cell-spc';
+
+          var btn = el('button', cls);
+          btn.type = 'button';
+          if (isSelected) {
+            btn.style.borderColor = p.primary;
+            btn.style.boxShadow = '0 0 0 2px ' + p.primary;
+          }
+          btn.title = beforeStart ? ('Before the attendance start date (' + state.calData.startDate + ')') : ((h && h.name) || (w && w.name) || '');
+          btn.onclick = function () {
+            state.selDay = d;
+            state.calDayReason = '';
+            renderWorkspace();
+          };
+
+          var top = el('div', 'cal-cell-top');
+          var numEl = el('span', 'cal-cell-num', String(Number(d.slice(8))));
+          if (isToday && !beforeStart) {
+            numEl.style.color = p.primary;
+            numEl.style.textDecoration = 'underline';
+          }
+          top.appendChild(numEl);
+          if (!beforeStart) {
+            if (k === 'holiday') top.appendChild(el('span', 'cal-cell-tag', 'H'));
+            else if (k === 'special-working') top.appendChild(el('span', 'cal-cell-tag', 'Open'));
+            else if (k === 'weekly-off') top.appendChild(el('span', 'cal-cell-tag', 'Off'));
+          }
+          btn.appendChild(top);
+
+          if (h || w) {
+            btn.appendChild(el('span', 'cal-cell-name', (h && h.name) || (w && w.name)));
+          } else if (beforeStart) {
+            btn.appendChild(el('span', 'cal-cell-name', 'Pre-start'));
+          }
+          td.appendChild(btn);
+          rowTr.appendChild(td);
+          colIdx++;
+        })(days[cdi]);
+      }
+      while (colIdx > 0 && colIdx < 7) {
+        rowTr.appendChild(document.createElement('td'));
+        colIdx++;
+      }
+      cBody.appendChild(rowTr);
+      cTbl.appendChild(cBody);
+      tblScroll.appendChild(cTbl);
+      calBody.appendChild(tblScroll);
+      c4.appendChild(calBody);
+
+      // Selected day bar
+      var selBar = el('div', 'cal-sel-bar');
+      var selInfo = el('span', 'toolbar-item');
+      var selTxt = el('strong', '', state.selDay + ' (' + WEEKDAY_NAMES[weekdayOf(state.selDay)] + ') ');
+      selInfo.appendChild(selTxt);
+
+      var sk = calDayKind(state.selDay);
+      if (sk === 'holiday') {
+        var sh = calHolidayOn(state.selDay);
+        selInfo.appendChild(buildStatusChip('chip-late', ((sh && sh.name) || 'Holiday') + ' (' + ((sh && sh.type) || 'School') + ')'));
+      } else if (sk === 'special-working') {
+        var sw = calWorkingOn(state.selDay);
+        selInfo.appendChild(buildStatusChip('chip-leave', (sw && sw.name) || 'Special working day'));
+      } else if (sk === 'weekly-off') {
+        selInfo.appendChild(buildStatusChip('chip-muted', 'Weekly off'));
+      } else {
+        selInfo.appendChild(buildStatusChip('chip-present', 'Working day'));
+      }
+      if (state.calData && state.calData.startDate && state.selDay < state.calData.startDate) {
+        selInfo.appendChild(el('span', 'field-label', ' Before start date (' + state.calData.startDate + ')'));
+      }
+      selBar.appendChild(selInfo);
+
+      if (sk === 'holiday') {
+        var rmHol = el('button', 'btn btn-sm btn-danger toolbar-item', 'Remove holiday');
+        rmHol.type = 'button';
+        rmHol.disabled = !canManage || state.calBusy;
+        rmHol.onclick = function () {
+          runCalAction('DELETE', '/api/attendance/holidays?from=' + encodeURIComponent(state.selDay), null, 'Holiday removed.');
+        };
+        selBar.appendChild(rmHol);
+      } else if (sk === 'special-working') {
+        var rmWd = el('button', 'btn btn-sm btn-danger toolbar-item', 'Remove special working day');
+        rmWd.type = 'button';
+        rmWd.disabled = !canManage || state.calBusy;
+        rmWd.onclick = function () {
+          runCalAction('DELETE', '/api/attendance/working-days/' + encodeURIComponent(state.selDay), null, 'Special working day removed.');
+        };
+        selBar.appendChild(rmWd);
+      } else if (sk === 'weekly-off') {
+        var rInp = document.createElement('input');
+        rInp.type = 'text';
+        rInp.className = 'field-input toolbar-item';
+        rInp.placeholder = 'Reason (optional)';
+        rInp.value = state.calDayReason || '';
+        rInp.oninput = function () { state.calDayReason = rInp.value; };
+        selBar.appendChild(rInp);
+
+        var openWdBtn = el('button', 'btn btn-sm toolbar-item', 'Open as working day');
+        openWdBtn.type = 'button';
+        openWdBtn.disabled = !canManage || state.calBusy;
+        openWdBtn.onclick = function () {
+          runCalAction('POST', '/api/attendance/working-days', { date: state.selDay, name: state.calDayReason }, 'Marked as a special working day.');
+        };
+        selBar.appendChild(openWdBtn);
+      }
+      c4.appendChild(selBar);
+      root.appendChild(c4);
+
+      // Section 5: Add Holiday & Monthly Holidays List
+      var c5 = el('div', 'card');
+      var h5 = el('div', 'cal-sec-head');
+      h5.appendChild(el('h3', 'cal-sec-title', 'Add holiday'));
+      h5.appendChild(el('span', 'chip cal-sec-pill chip-muted', 'One or more days'));
+      c5.appendChild(h5);
+
+      var b5 = el('div', 'cal-sec-body');
+      var f1 = el('span', 'toolbar-item');
+      f1.appendChild(el('span', 'field-label', 'From:'));
+      var fromIn = document.createElement('input');
+      fromIn.type = 'date';
+      fromIn.className = 'field-input';
+      fromIn.value = state.calRFrom;
+      fromIn.onchange = function () {
+        state.calRFrom = fromIn.value || state.calRFrom;
+        if (state.calRTo < state.calRFrom) state.calRTo = state.calRFrom;
+        renderWorkspace();
+      };
+      f1.appendChild(fromIn);
+      b5.appendChild(f1);
+
+      var f2 = el('span', 'toolbar-item');
+      f2.appendChild(el('span', 'field-label', 'To:'));
+      var toIn = document.createElement('input');
+      toIn.type = 'date';
+      toIn.className = 'field-input';
+      toIn.min = state.calRFrom;
+      toIn.value = state.calRTo;
+      toIn.onchange = function () {
+        state.calRTo = toIn.value || state.calRTo;
+      };
+      f2.appendChild(toIn);
+      b5.appendChild(f2);
+
+      var f3 = el('span', 'toolbar-item');
+      var nIn = document.createElement('input');
+      nIn.type = 'text';
+      nIn.className = 'field-input';
+      nIn.placeholder = 'Holiday name (e.g. Eid)';
+      nIn.value = state.calRName || '';
+      nIn.oninput = function () { state.calRName = nIn.value; };
+      f3.appendChild(nIn);
+      b5.appendChild(f3);
+
+      var f4 = el('span', 'toolbar-item');
+      var tBox = el('span', 'field-box');
+      tBox.appendChild(el('span', 'field-label', 'Type:'));
+      var tSel = document.createElement('select');
+      tSel.className = 'field-select';
+      for (var ti = 0; ti < HOLIDAY_TYPES.length; ti++) {
+        var topt = document.createElement('option');
+        topt.value = HOLIDAY_TYPES[ti];
+        topt.textContent = HOLIDAY_TYPES[ti];
+        if (HOLIDAY_TYPES[ti] === state.calRType) topt.selected = true;
+        tSel.appendChild(topt);
+      }
+      tSel.onchange = function () { state.calRType = tSel.value; };
+      tBox.appendChild(tSel);
+      f4.appendChild(tBox);
+      b5.appendChild(f4);
+
+      var addHolBtn = el('button', 'btn btn-sm btn-primary toolbar-item', 'Add holiday');
+      addHolBtn.type = 'button';
+      addHolBtn.style.backgroundColor = p.primary;
+      addHolBtn.style.borderColor = p.primary;
+      addHolBtn.disabled = !canManage || state.calBusy;
+      addHolBtn.onclick = function () {
+        var payload = { from: state.calRFrom, to: state.calRTo, name: state.calRName, type: state.calRType };
+        state.calMonth = state.calRFrom.slice(0, 7);
+        state.calRName = '';
+        runCalAction('POST', '/api/attendance/holidays', payload, 'Holiday added.');
+      };
+      b5.appendChild(addHolBtn);
+      c5.appendChild(b5);
+
+      var groups = calBuildHolidayGroups();
+      var listHead = el('div', 'missed-head', 'Holidays in ' + state.calMonth + ' (' + groups.length + ')');
+      c5.appendChild(listHead);
+
+      if (groups.length === 0) {
+        c5.appendChild(el('div', 'cal-sec-body empty-cell', 'No holidays in this month.'));
+      } else {
+        for (var gi = 0; gi < groups.length; gi++) {
+          (function (g) {
+            var gKey = g.from + '|' + g.to + '|' + g.name;
+            var row = el('div', 'hol-row');
+            var left = el('div', '');
+            left.style.float = 'left';
+            left.appendChild(el('div', '', g.name)).style.fontWeight = '700';
+            var metaTxt = (g.from === g.to ? g.from : (g.from + ' to ' + g.to)) + ' · ' + g.type + ' · ' + g.count + ' ' + (g.count === 1 ? 'day' : 'days');
+            var metaEl = el('div', 'mono', metaTxt);
+            metaEl.style.fontSize = '11px';
+            metaEl.style.color = '#64748b';
+            left.appendChild(metaEl);
+            row.appendChild(left);
+
+            var right = el('div', '');
+            right.style.float = 'right';
+            if (state.confirmHolidayKey === gKey) {
+              var yesBtn = el('button', 'btn btn-sm btn-danger', 'Confirm Remove');
+              yesBtn.type = 'button';
+              yesBtn.style.marginRight = '6px';
+              yesBtn.disabled = !canManage || state.calBusy;
+              yesBtn.onclick = function () {
+                state.confirmHolidayKey = '';
+                runCalAction('DELETE', '/api/attendance/holidays?from=' + encodeURIComponent(g.from) + '&to=' + encodeURIComponent(g.to), null, 'Holiday removed.');
+              };
+              var noBtn = el('button', 'btn btn-sm', 'Cancel');
+              noBtn.type = 'button';
+              noBtn.onclick = function () {
+                state.confirmHolidayKey = '';
+                renderWorkspace();
+              };
+              right.appendChild(yesBtn);
+              right.appendChild(noBtn);
+            } else {
+              var rmBtn = el('button', 'btn btn-sm btn-danger', 'Remove');
+              rmBtn.type = 'button';
+              rmBtn.disabled = !canManage || state.calBusy;
+              rmBtn.onclick = function () {
+                state.confirmHolidayKey = gKey;
+                renderWorkspace();
+              };
+              right.appendChild(rmBtn);
+            }
+            row.appendChild(right);
+            c5.appendChild(row);
+          })(groups[gi]);
+        }
+      }
+      root.appendChild(c5);
+    }
+
     function renderWorkspace() {
       renderSidebar();
       renderHeader();
+      renderServerStatus();
       renderErrorBanner();
       var root = document.getElementById('workspace-root');
       clearEl(root);
 
-      if (!canAccessTab('mark') && !canAccessTab('today') && !canAccessTab('register')) {
+      if (!canAccessTab('mark') && !canAccessTab('today') && !canAccessTab('register') && !canAccessTab('calendar')) {
         root.appendChild(el('div', 'card page-header', 'Your account does not have Attendance permissions. Please contact your school administrator.'));
         return;
       }
@@ -2000,6 +2891,7 @@ export function buildLegacyAttendanceHtml(): string {
       else if (state.tab === 'register') renderRegisterTab(root);
       else if (state.tab === 'absentees') renderAbsenteesTab(root);
       else if (state.tab === 'trends') renderTrendsTab(root);
+      else if (state.tab === 'calendar') renderCalendarTab(root);
     }
 
     function loadClasses(done) {
@@ -2131,6 +3023,50 @@ export function buildLegacyAttendanceHtml(): string {
       });
     }
 
+    function loadCalendar() {
+      state.error = '';
+      state.confirmHolidayKey = '';
+      var days = daysInMonth(state.calMonth);
+      var from = state.calMonth + '-01';
+      var to = days[days.length - 1];
+      var calUrl = '/api/attendance/calendar?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to);
+      api('GET', calUrl, null, function (err, cal) {
+        if (err) {
+          state.calBusy = false;
+          state.error = err.message;
+          renderWorkspace();
+          return;
+        }
+        state.calData = cal;
+        if (!state.calOffTouched) state.calOffDraft = (cal && cal.offDays) ? cal.offDays.slice() : [0];
+        if (!state.calStartTouched) state.calStartDraft = (cal && cal.startDate) || '';
+        api('GET', '/api/attendance/locks', null, function (lErr, locks) {
+          state.calBusy = false;
+          if (lErr) state.error = lErr.message;
+          else state.calLocks = locks || [];
+          renderWorkspace();
+        });
+      });
+    }
+
+    function runCalAction(method, url, body, okMsg) {
+      if (state.calBusy) return;
+      state.calBusy = true;
+      state.error = '';
+      state.notice = '';
+      renderWorkspace();
+      api(method, url, body, function (err) {
+        if (err) {
+          state.calBusy = false;
+          state.error = err.message;
+          renderWorkspace();
+          return;
+        }
+        state.notice = okMsg || '';
+        loadCalendar();
+      });
+    }
+
     function switchTab(next) {
       if (!canAccessTab(next)) return;
       state.tab = next;
@@ -2141,6 +3077,7 @@ export function buildLegacyAttendanceHtml(): string {
       else if (next === 'register') loadRegister();
       else if (next === 'absentees') loadAbsentees();
       else if (next === 'trends') loadTrends();
+      else if (next === 'calendar') loadCalendar();
       else renderWorkspace();
     }
 
@@ -2151,13 +3088,15 @@ export function buildLegacyAttendanceHtml(): string {
       applyTheme();
       showScreen('app');
 
-      var defaultTab = canAccessTab('mark') ? 'mark' : (canAccessTab('today') ? 'today' : (canAccessTab('register') ? 'register' : 'mark'));
+      var defaultTab = canAccessTab('mark') ? 'mark' : (canAccessTab('today') ? 'today' : (canAccessTab('register') ? 'register' : (canAccessTab('calendar') ? 'calendar' : 'mark')));
       state.tab = defaultTab;
 
       if (canAccessTab('mark') || canAccessTab('today') || canAccessTab('register')) {
         loadClasses(function () {
           switchTab(state.tab);
         });
+      } else if (canAccessTab('calendar')) {
+        switchTab('calendar');
       } else {
         renderWorkspace();
       }
@@ -2290,6 +3229,17 @@ export function buildLegacyAttendanceHtml(): string {
     };
     document.getElementById('sidebar-signout-btn').onclick = doLogout;
     document.getElementById('mobile-signout-btn').onclick = doLogout;
+
+    // Start live server Online / Offline heartbeat (matches DatabaseStatusBadge)
+    renderServerStatus();
+    checkServerHealth();
+    setInterval(checkServerHealth, 30000);
+    if (window.addEventListener) {
+      window.addEventListener('online', checkServerHealth);
+      window.addEventListener('offline', function () {
+        setServerStatus('offline');
+      });
+    }
 
     // Boot: check existing session (with safety fallback so the boot screen can never stall)
     var bootDone = false;
