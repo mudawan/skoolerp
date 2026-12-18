@@ -13,7 +13,7 @@ import type {
 } from './shared';
 
 // The project does not compile in strict mode, so a plain intersection (check `success` before using the data) is used.
-type Reply<T> = T & { success: boolean; error?: string };
+type Reply<T> = T & { success: boolean; error?: string; problems?: string[] };
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<Reply<T>> {
   try {
@@ -24,7 +24,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<Re
     });
     const data = await res.json().catch(() => null);
     if (!data) return { success: false, error: `The server sent an unexpected reply (${res.status}).` } as Reply<T>;
-    if (!res.ok || data.success === false) return { success: false, error: data.error || `Request failed (${res.status}).`, upload: data.upload } as unknown as Reply<T>;
+    if (!res.ok || data.success === false) return { success: false, error: data.error || `Request failed (${res.status}).`, upload: data.upload, problems: data.problems } as unknown as Reply<T>;
     return data;
   } catch (err: any) {
     return { success: false, error: err?.message || 'Network request failed.' } as Reply<T>;
@@ -36,7 +36,7 @@ export const bsApi = {
   uploads: () => call<{ uploads: StatementUploadSummary[] }>('GET', '/uploads'),
   deletePreview: (id: string) => call<{ plan: DeletePlan; canReverse: boolean }>('GET', `/uploads/${id}/delete-preview`),
   deleteUpload: (id: string) => call<{ result: { collectionsReversed: number; paymentsReversed: number; amountReversed: number } }>('DELETE', `/uploads/${id}`),
-  upload: (p: { filename: string; mimeType: string; contentBase64: string; feeMonth: string; adapterId?: string }) =>
+  upload: (p: { filename: string; mimeType: string; contentBase64: string; feeMonth: string; bankAccountId?: string }) =>
     call<{ upload: StatementUploadSummary }>('POST', '/uploads', p),
   one: (id: string) => call<{ upload: StatementUploadSummary }>('GET', `/uploads/${id}`),
   transactions: (id: string, status: string, q?: string) =>
@@ -63,6 +63,7 @@ export const bsApi = {
   setPaymentMode: (txId: string, paymentMode: PaymentMode) =>
     call<{ transaction: StatementTxRow }>('PATCH', `/transactions/${txId}/payment-mode`, { paymentMode }),
   apply: (id: string, txIds?: string[]) => call<{ result: ApplyResult }>('POST', `/uploads/${id}/apply`, { txIds }),
+  templateUrl: (format: 'xlsx' | 'csv') => `/api/bank-statements/template.${format}`,
   fileUrl: (id: string) => `/api/bank-statements/uploads/${id}/file`,
 };
 

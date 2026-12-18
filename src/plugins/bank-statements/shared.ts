@@ -12,7 +12,7 @@ export interface AdapterInfo {
   id: string;
   version: string;
   label: string;
-  formats: Array<'pdf' | 'csv' | 'xlsx'>;
+  formats: Array<'csv' | 'xlsx'>;
 }
 
 export interface StatementUploadSummary {
@@ -35,6 +35,16 @@ export interface StatementUploadSummary {
   uploadedBy: string | null;
   uploadedByName: string | null;
   uploadedAt: string;
+  fileFormat: 'xlsx' | 'csv' | null;
+  bankAccountId: string | null;
+  bankAccountLabel: string | null;
+  openingBalance: number | null;
+  closingBalance: number | null;
+  debitTotal: number | null;
+  creditTotal: number | null;
+  rowCount: number | null;
+  /** How this statement chained onto earlier ones for the account. */
+  chainStatus: 'first' | 'legacy' | 'continues' | 'overlaps' | 'catch-up' | 'within' | null;
   counts: { pending: number; assigned: number; applied: number; ignored: number; deposit: number };
   amounts: { pending: number; assigned: number; applied: number; ignored: number; deposit: number };
 }
