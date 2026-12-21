@@ -47,6 +47,9 @@ export function parseAmount(text: string | number | null | undefined): { value: 
   return { value, sign };
 }
 
+/** True for a money-looking cell such as "12,500.00" or "(400.00)" or "1,200.00 CR". */
+export const AMOUNT_CELL_RE = /^\(?-?\s*(?:rs\.?|pkr|usd|\$)?\s*\d[\d,]*(?:\.\d{1,2})?\)?(?:\s*(?:CR|DR)\.?)?$/i;
+
 const MONTHS: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
 };
@@ -115,6 +118,10 @@ export function parseDate(input: string | number | Date | null | undefined, orde
 function fullYear(y: number): number {
   return y < 100 ? 2000 + y : y;
 }
+
+/** Matches a date at the START of a text cell and reports how much text it used. */
+export const LEADING_DATE_RE =
+  /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/. ][A-Za-z]{3,9}[-/. ,]*\d{2,4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{2,4})(?=\s|$)/;
 
 /** Uppercases and collapses every run of non-alphanumerics to one space. */
 export function normalizeText(s: string): string {

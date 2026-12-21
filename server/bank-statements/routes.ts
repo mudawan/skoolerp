@@ -6,7 +6,6 @@ import { dbService } from '../db';
 import { receivePayments } from '../collections-core';
 import { isPermissionAllowed } from '../../src/utils/permissions';
 import { ensureBankStatementSchema } from './schema';
-import ExcelJS from 'exceljs';
 import { listAdapters } from './adapters/registry';
 import { confirmCashierDeposit, depositCandidates, undepositedCashierCash, undoCashierDeposit } from './cashier-deposits';
 import {
@@ -68,7 +67,7 @@ export async function registerBankStatementRoutes(app: express.Express, d: BankS
       } catch (err: any) {
         const status = err?.httpStatus || 500;
         if (status >= 500) console.error('[BankStatements] request failed:', err);
-        res.status(status).json({ success: false, error: status >= 500 && !err?.httpStatus ? 'The request could not be completed.' : err?.message, ...(Array.isArray(err?.problems) && err.problems.length > 1 ? { problems: err.problems.slice(0, 50) } : {}) });
+        res.status(status).json({ success: false, error: status >= 500 && !err?.httpStatus ? 'The request could not be completed.' : err?.message });
       }
     };
 
@@ -80,77 +79,33 @@ export async function registerBankStatementRoutes(app: express.Express, d: BankS
     res.json({ success: true, adapters: listAdapters().map((a) => ({ id: a.id, version: a.version, label: a.label, formats: a.formats })) });
   });
 
-  // Blank statement template: the exact columns the upload policy requires. Headings only, so nothing can be loaded by accident.
-  app.get('/api/bank-statements/template.:format', auth, wrap(async (req, res) => {
-    const headings = ['Date', 'Description', 'Reference', 'Debit', 'Credit', 'Balance'];
-    if (req.params.format === 'csv') {
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="bank-statement-template.csv"');
-      res.send(`${headings.join(',')}\r\n`);
-      return;
-    }
-    if (req.params.format !== 'xlsx') throw new HttpError(404, 'Unknown template format.');
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('Statement');
-    ws.addRow(headings).font = { bold: true };
-    ws.columns = [{ width: 14 }, { width: 48 }, { width: 18 }, { width: 16 }, { width: 16 }, { width: 18 }];
-    ws.getColumn(1).numFmt = 'dd/mm/yyyy';
-    [4, 5, 6].forEach((c) => (ws.getColumn(c).numFmt = '#,##0.00'));
-    const help = wb.addWorksheet('Instructions');
-    [
-      'Paste or type the bank statement rows under the headings on the Statement sheet.',
-      'Required columns: Date, Description, Debit, Credit, Balance. Reference is optional.',
-      'Every row needs a date, a description and a balance, and exactly one of Debit or Credit.',
-      'Balance is the running balance after that row. If the bank gives none, add it so each balance = previous balance + credit - debit.',
-      'Keep the rows in date order, oldest first or newest first. One bank account per file.',
-      'Upload .xlsx or .csv only. A file with any problem is rejected as a whole and nothing is saved.',
-    ].forEach((t) => help.addRow([t]));
-    help.getColumn(1).width = 120;
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename="bank-statement-template.xlsx"');
-    res.send(Buffer.from(await wb.xlsx.writeBuffer()));
-  }));
-
   app.post(
     '/api/bank-statements/uploads',
     auth,
     wrap(async (req, res) => {
-      const { filename, mimeType, contentBase64, feeMonth, bankAccountId } = req.body || {};
+      const { filename, mimeType, contentBase64, feeMonth, adapterId } = req.body || {};
       if (typeof contentBase64 !== 'string' || !contentBase64) throw new HttpError(400, 'No file content was received.');
-      let upload;
-      try {
-        upload = await createUpload(baseDeps, inst(req), actorOf(req), {
-          filename: String(filename || 'statement'),
-          mimeType: typeof mimeType === 'string' ? mimeType : undefined,
-          buffer: Buffer.from(contentBase64, 'base64'),
-          feeMonth: String(feeMonth || ''),
-          bankAccountId: typeof bankAccountId === 'string' && bankAccountId ? bankAccountId : undefined,
-        });
-      } catch (err: any) {
-        // A refused file stores nothing; the attempt is only noted in the audit trail.
-        if (err instanceof HttpError && (err.httpStatus === 422 || err.httpStatus === 409)) {
-          await d.recordAudit(req, {
-            actionType: 'bank_statement_upload_rejected',
-            actionTitle: 'Bank Statement Rejected',
-            module: 'Collections',
-            description: `${String(filename || 'statement')} for ${String(feeMonth || '')} was rejected: ${err.message}`.slice(0, 900),
-            targetLabel: String(filename || 'statement'),
-            month: String(feeMonth || ''),
-            metadata: { problems: (err.problems || []).slice(0, 20) },
-          }).catch(() => undefined);
-        }
-        throw err;
-      }
+      const upload = await createUpload(baseDeps, inst(req), actorOf(req), {
+        filename: String(filename || 'statement'),
+        mimeType: typeof mimeType === 'string' ? mimeType : undefined,
+        buffer: Buffer.from(contentBase64, 'base64'),
+        feeMonth: String(feeMonth || ''),
+        adapterId: typeof adapterId === 'string' ? adapterId : undefined,
+      });
       await d.recordAudit(req, {
-        actionType: 'bank_statement_upload',
-        actionTitle: 'Bank Statement Uploaded',
+        actionType: upload.parseStatus === 'parsed' ? 'bank_statement_upload' : 'bank_statement_upload_failed',
+        actionTitle: upload.parseStatus === 'parsed' ? 'Bank Statement Uploaded' : 'Bank Statement Upload Failed',
         module: 'Collections',
         description: `${upload.filename} for ${upload.feeMonth}: ${upload.newCount} new, ${upload.duplicateCount} already known.`,
         targetId: upload.id,
         targetLabel: upload.filename,
         month: upload.feeMonth,
-        metadata: { adapterId: upload.adapterId, totalCredits: upload.totalCredits, chain: upload.chainStatus },
+        metadata: { adapterId: upload.adapterId, totalCredits: upload.totalCredits, error: upload.parseError },
       });
+      if (upload.parseStatus === 'failed') {
+        res.status(422).json({ success: false, error: upload.parseError || 'The statement could not be read.', upload });
+        return;
+      }
       res.json({ success: true, upload });
     })
   );

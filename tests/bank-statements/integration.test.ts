@@ -16,34 +16,8 @@ let deps: any;
 let failAudit = false;
 const audits: any[] = [];
 
-import { parseCsvLine } from '../../src/utils/csv';
-
-// Test statements are written as "date,narration,ref,debit,credit,balance". The first row's balance is kept as written and
-// the rest of the balance column is recomputed, so every test file obeys the balance-chain rule without hand arithmetic.
-const num = (t: string) => Number(String(t || '').replace(/,/g, '')) || 0;
-const fmt = (n: number) => n.toFixed(2);
-const csv = (rows: string[]) => {
-  let prev: number | null = null;
-  const lines = rows.map((r) => {
-    const c = parseCsvLine(r, [',']);
-    const debit = num(c[3]);
-    const credit = num(c[4]);
-    const bal = prev === null ? num(c[5]) : prev + credit - debit;
-    prev = bal;
-    c[5] = fmt(bal);
-    return c.map((x) => (x.includes(',') ? `"${x}"` : x)).join(',');
-  });
-  return Buffer.from(['Date,Description,Reference,Debit,Credit,Balance', ...lines].join('\n'));
-};
-let acctSeq = 0;
-// Every upload gets its own bank account unless a test passes one, so unrelated test files never have to chain together.
-const newAccount = async (inst = I1) => {
-  const id = `ba-${inst}-${++acctSeq}`;
-  await deps.pool.query(`INSERT INTO bank_accounts (id, institution_id, bank_name, account_number, active) VALUES ($1,$2,'Test Bank',$3,TRUE)`, [id, inst, `00${acctSeq}`]);
-  return id;
-};
-const up = async (buf: Buffer, month = '2026-09', name = 's.csv', bankAccountId?: string) =>
-  svc.createUpload(deps, I1, actor, { filename: name, buffer: buf, feeMonth: month, bankAccountId: bankAccountId ?? (await newAccount()) });
+const csv = (rows: string[]) => Buffer.from(['Date,Narration,Chq/Ref No,Debit,Credit,Balance', ...rows].join('\n'));
+const up = (buf: Buffer, month = '2026-09', name = 's.csv') => svc.createUpload(deps, I1, actor, { filename: name, buffer: buf, feeMonth: month });
 
 before(async () => {
   if (skip) return;
@@ -95,12 +69,11 @@ after(async () => {
 const T = { skip };
 
 test('upload stages only credits; identical or fully-known files are refused, overlap adds only new rows', T, async () => {
-  const acc = await newAccount();
   const a = await up(csv([
     '01/09/2026,IBFT FROM ALI KHAN,REF1,,"5,000.00","105,000.00"',
     '02/09/2026,ATM WITHDRAWAL,,"2,000.00",,"103,000.00"',
     '02/09/2026,CASH DEPOSIT SARA AHMED,,,"12,500.00","115,500.00"',
-  ]), '2026-09', 's.csv', acc);
+  ]));
   assert.equal(a.parseStatus, 'parsed');
   assert.equal(a.newCount, 2);
   assert.equal(a.counts.pending, 2);
@@ -115,14 +88,14 @@ test('upload stages only credits; identical or fully-known files are refused, ov
       '01/09/2026,IBFT FROM ALI KHAN,REF1,,"5,000.00","105,000.00"',
       '02/09/2026,ATM WITHDRAWAL,,"2,000.00",,"103,000.00"',
       '02/09/2026,CASH DEPOSIT SARA AHMED,,,"12,500.00","115,500.00"',
-    ]), '2026-09', 's.csv', acc),
+    ])),
     (e: any) => e.httpStatus === 409 && /exact file was already uploaded as "s\.csv"/.test(e.message)
   );
   assert.deepEqual(await before(), snap);
 
   // A different file whose credits are all known already is refused too.
   await assert.rejects(
-    () => up(csv(['02/09/2026,CASH DEPOSIT SARA AHMED,,,"12,500.00","115,500.00"']), '2026-09', 'subset.csv', acc),
+    () => up(csv(['02/09/2026,CASH DEPOSIT SARA AHMED,,,"12,500.00","115,500.00"']), '2026-09', 'subset.csv'),
     (e: any) => e.httpStatus === 409 && /already loaded \(from "s\.csv"/.test(e.message)
   );
   assert.deepEqual(await before(), snap);
@@ -130,29 +103,20 @@ test('upload stages only credits; identical or fully-known files are refused, ov
   const overlap = await up(csv([
     '02/09/2026,CASH DEPOSIT SARA AHMED,,,"12,500.00","115,500.00"',
     '03/09/2026,RAAST FROM USMAN RAZA,,,"7,000.00","122,500.00"',
-  ]), '2026-09', 'overlap.csv', acc);
+  ]), '2026-09', 'overlap.csv');
   assert.equal(overlap.newCount, 1);
   assert.equal(overlap.duplicateCount, 1);
   const open = await svc.listTransactions(deps.pool, I1, overlap.id);
   assert.deepEqual(open.map((t: any) => t.amount), [7000]);
 });
 
-test('a file that breaks the policy is refused as a whole and leaves nothing behind; locked month is refused', T, async () => {
-  const count = async () => (await deps.pool.query(
-    `SELECT (SELECT COUNT(*) FROM bank_statement_uploads WHERE institution_id = $1)::int AS u,
-            (SELECT COUNT(*) FROM bank_statement_files WHERE institution_id = $1)::int AS f,
-            (SELECT COUNT(*) FROM bank_statement_transactions WHERE institution_id = $1)::int AS t`, [I1])).rows[0];
-  const snap = await count();
-  await assert.rejects(
-    () => up(Buffer.from('hello,world\n1,2'), '2026-09', 'junk.csv'),
-    (e: any) => e.httpStatus === 422 && /column headings/.test(e.message)
-  );
-  await assert.rejects(
-    () => up(Buffer.from('Date,Description,Debit,Credit,Balance\n01/09/2026,X,,5.00,5.00\n02/09/2026,,,5.00,10.00'), '2026-09', 'blank-desc.csv'),
-    (e: any) => e.httpStatus === 422 && /Row 3: Description is blank/.test(e.message)
-  );
-  await assert.rejects(() => up(Buffer.from('%PDF-1.4 fake'), '2026-09', 'stmt.pdf'), (e: any) => e.httpStatus === 422 && /Only Excel/.test(e.message));
-  assert.deepEqual(await count(), snap, 'rejected files store no upload, file or transaction');
+test('failed parse stores the file but no transactions; locked month is refused', T, async () => {
+  const bad = await svc.createUpload(deps, I1, actor, { filename: 'junk.csv', buffer: Buffer.from('hello,world\n1,2'), feeMonth: '2026-09' });
+  assert.equal(bad.parseStatus, 'failed');
+  assert.match(bad.parseError, /supported statement format|column headings/);
+  const n = await deps.pool.query(`SELECT COUNT(*)::int AS n FROM bank_statement_transactions WHERE upload_id = $1`, [bad.id]);
+  assert.equal(n.rows[0].n, 0);
+  assert.ok((await svc.getUploadFile(deps.pool, I1, bad.id)).content.length > 0);
 
   await deps.pool.query(`INSERT INTO locked_months (institution_id, month) VALUES ($1,'2026-01') ON CONFLICT DO NOTHING`, [I1]);
   await assert.rejects(() => up(csv(['01/01/2026,X,,,"1.00","1.00"']), '2026-01'), (e: any) => e.httpStatus === 423);
@@ -352,12 +316,12 @@ test('simultaneous identical uploads: one succeeds, the other is refused', T, as
   assert.equal(n.rows[0].n, 1);
 });
 
-test('a refused file can be corrected and uploaded again', T, async () => {
-  const acc = await newAccount();
-  const bad = Buffer.from('Date,Description,Debit,Credit,Balance\n01/10/2026,X,,5.00,5.00\n02/10/2026,Y,,5.00,99.00');
-  await assert.rejects(() => up(bad, '2026-10', 'fix.csv', acc), (e: any) => e.httpStatus === 422 && /Row 3: Balance 99\.00 does not follow/.test(e.message));
-  const good = await up(Buffer.from('Date,Description,Debit,Credit,Balance\n01/10/2026,X,,5.00,5.00\n02/10/2026,Y,,5.00,10.00'), '2026-10', 'fix.csv', acc);
-  assert.equal(good.newCount, 2);
+test('a failed parse can be retried with the same file', T, async () => {
+  const junk = Buffer.from('nothing,useful\n1,2');
+  const a = await svc.createUpload(deps, I1, actor, { filename: 'j1.csv', buffer: junk, feeMonth: '2026-09' });
+  const b = await svc.createUpload(deps, I1, actor, { filename: 'j2.csv', buffer: junk, feeMonth: '2026-09' });
+  assert.equal(a.parseStatus, 'failed');
+  assert.equal(b.parseStatus, 'failed');
 });
 
 const rowsFor = async (uploadId: string) =>
@@ -865,115 +829,4 @@ test('cashier deposits: a credit is linked to one collection date of SchoolCashi
   await pool.query(`DELETE FROM transactions WHERE institution_id = $1 AND voucher_id = 'v-cd1'`, [I1]);
   const flagged = (await svc.listTransactions(deps.pool, I1, u.id, { status: 'deposit' })).find((t: any) => t.id === a.id);
   assert.equal(flagged.deposit.broken, true);
-});
-
-// ---------------------------------------------------------------------------------------------
-// Upload policy: bank account, balance continuity across uploads and months, same identity in xlsx and csv
-// ---------------------------------------------------------------------------------------------
-const stmt = (...rows: string[]) => csv(rows);
-
-test('policy: the bank account is required when the school has several, and must be a real one', T, async () => {
-  await newAccount(); // I1 now has several active accounts
-  await assert.rejects(
-    () => svc.createUpload(deps, I1, actor, { filename: 'noacct.csv', buffer: stmt('01/11/2026,X,,,"1.00","1.00"'), feeMonth: '2026-11' }),
-    (e: any) => e.httpStatus === 400 && /Choose the bank account/.test(e.message)
-  );
-  await assert.rejects(
-    () => svc.createUpload(deps, I1, actor, { filename: 'badacct.csv', buffer: stmt('01/11/2026,X,,,"1.00","1.00"'), feeMonth: '2026-11', bankAccountId: 'no-such' }),
-    (e: any) => e.httpStatus === 400 && /not found or is not active/.test(e.message)
-  );
-  // a school with exactly one account does not have to choose
-  const one = 'inst-bs-test-1acct';
-  await deps.pool.query(`DELETE FROM institutions WHERE id = $1`, [one]);
-  await deps.pool.query(`INSERT INTO institutions (id, name, code) VALUES ($1,'One','one-acct')`, [one]);
-  await deps.pool.query(`INSERT INTO bank_accounts (id, institution_id, bank_name, active) VALUES ('ba-one',$1,'Only Bank',TRUE)`, [one]);
-  const u = await svc.createUpload(deps, one, actor, { filename: 'one.csv', buffer: stmt('01/11/2026,X,,,"1.00","1.00"'), feeMonth: '2026-11' });
-  assert.equal(u.bankAccountId, 'ba-one');
-  await deps.pool.query(`DELETE FROM institutions WHERE id = $1`, [one]);
-});
-
-test('policy: statements must chain by balance; overlaps and catch-ups work across months; conflicts are refused and store nothing', T, async () => {
-  const acc = await newAccount();
-  const count = async () => (await deps.pool.query(`SELECT (SELECT COUNT(*) FROM bank_statement_uploads WHERE institution_id=$1)::int AS u, (SELECT COUNT(*) FROM bank_statement_transactions WHERE institution_id=$1)::int AS t`, [I1])).rows[0];
-
-  // November: opening 10,000 -> closing 11,500
-  const nov = await up(stmt('01/11/2026,NOV ONE,,,"1,000.00","11,000.00"', '02/11/2026,NOV TWO,,,"500.00","11,500.00"'), '2026-11', 'nov.csv', acc);
-  assert.equal(nov.chainStatus, 'first');
-  assert.deepEqual([nov.openingBalance, nov.closingBalance, nov.rowCount], [10000, 11500, 2]);
-
-  // a statement that does not start from 11,500 is refused
-  const snap = await count();
-  await assert.rejects(
-    () => up(stmt('09/11/2026,GAP,,,"100.00","99,999.00"'), '2026-12', 'gap.csv', acc),
-    (e: any) => e.httpStatus === 409 && /Balances do not continue.*last loaded balance for this account is 11,500\.00 on 2026-11-02/.test(e.message)
-  );
-  assert.deepEqual(await count(), snap);
-
-  // one that does start from 11,500 chains on, in a different fee month
-  const next = await up(stmt('05/11/2026,NOV LATE,,,"200.00","11,700.00"'), '2026-12', 'next.csv', acc);
-  assert.equal(next.chainStatus, 'continues');
-  assert.equal(next.feeMonth, '2026-12');
-
-  // an overlapping December file: rows already loaded in November are skipped, only the new one is added
-  const over = await up(stmt('02/11/2026,NOV TWO,,,"500.00","11,500.00"', '05/11/2026,NOV LATE,,,"200.00","11,700.00"', '07/11/2026,DEC NEW,,,"300.00","12,000.00"'), '2026-12', 'over.csv', acc);
-  assert.equal(over.chainStatus, 'overlaps');
-  assert.deepEqual([over.newCount, over.duplicateCount], [1, 2]);
-
-  // same date + balance as a loaded credit but a different amount: the statements disagree
-  const s2 = await count();
-  await assert.rejects(
-    () => up(stmt('02/11/2026,DIFFERENT,,,"400.00","11,500.00"'), '2026-11', 'conflict.csv', acc),
-    (e: any) => e.httpStatus === 409 && /amount differs/.test(e.message)
-  );
-  // inside the loaded period yet carrying a credit that is not loaded
-  await assert.rejects(
-    () => up(stmt('03/11/2026,NOT LOADED,,,"55.00","11,555.00"'), '2026-11', 'inside.csv', acc),
-    (e: any) => e.httpStatus === 409 && /lies inside a period already loaded/.test(e.message)
-  );
-  assert.deepEqual(await count(), s2, 'refused statements leave nothing behind');
-
-  // a catch-up ending on the opening balance of the earliest statement
-  const oct = await up(stmt('25/10/2026,OCT,,,"1,000.00","10,000.00"'), '2026-10', 'oct.csv', acc);
-  assert.equal(oct.chainStatus, 'catch-up');
-  await assert.rejects(() => up(stmt('20/10/2026,OCT BAD,,,"1.00","7.00"'), '2026-10', 'oct-bad.csv', acc), (e: any) => e.httpStatus === 409);
-});
-
-test('policy: xlsx and csv of the same statement are the same transactions; a different account is independent', T, async () => {
-  const ExcelJS = (await import('exceljs')).default;
-  const acc = await newAccount();
-  const first = await up(stmt('10/11/2026,SAME ONE,,,"2,000.00","22,000.00"', '11/11/2026,SAME TWO,,,"300.00","22,300.00"'), '2026-11', 'same.csv', acc);
-  assert.equal(first.newCount, 2);
-  const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('S');
-  ws.addRow(['Date', 'Description', 'Debit', 'Credit', 'Balance']);
-  ws.addRow([new Date(Date.UTC(2026, 10, 10)), 'Same One (retyped narration)', null, 2000, 22000]);
-  ws.addRow([new Date(Date.UTC(2026, 10, 11)), 'SAME TWO', null, 300, 22300]);
-  const xbuf = Buffer.from(await wb.xlsx.writeBuffer());
-  await assert.rejects(
-    () => svc.createUpload(deps, I1, actor, { filename: 'same.xlsx', buffer: xbuf, feeMonth: '2026-11', bankAccountId: acc }),
-    (e: any) => e.httpStatus === 409 && /All 2 transactions in this statement are already loaded/.test(e.message)
-  );
-  // the very same rows on another bank account are different transactions
-  const other = await up(stmt('10/11/2026,SAME ONE,,,"2,000.00","22,000.00"'), '2026-11', 'other-acct.csv');
-  assert.equal(other.newCount, 1);
-});
-
-test('policy: older rows are moved onto the new identity once, and then match new uploads', T, async () => {
-  const { fingerprintAll } = await import('../../server/bank-statements/fingerprint');
-  const acc = await newAccount();
-  const u = await up(stmt('12/11/2026,LEGACY ROW,,,"700.00","30,700.00"'), '2026-11', 'legacy.csv', acc);
-  const row = (await deps.pool.query(`SELECT id, fingerprint FROM bank_statement_transactions WHERE upload_id = $1`, [u.id])).rows[0];
-  // make it look like an upload from before the policy: old-style fingerprint, no anchors
-  await deps.pool.query(`UPDATE bank_statement_transactions SET fingerprint = repeat('a',64), fp_version = 1 WHERE id = $1`, [row.id]);
-  await deps.pool.query(`UPDATE bank_statement_uploads SET opening_balance = NULL, closing_balance = NULL, first_balance = NULL WHERE id = $1`, [u.id]);
-  await schema.upgradeUploadPolicy(deps.pool);
-  const after = (await deps.pool.query(`SELECT fingerprint, fp_version FROM bank_statement_transactions WHERE id = $1`, [row.id])).rows[0];
-  assert.equal(after.fp_version, 2);
-  assert.equal(after.fingerprint.trim(), row.fingerprint.trim(), 'recomputed to exactly what a fresh upload would get');
-  const again = fingerprintAll(acc, [{ date: '2026-11-12', amount: 700, balance: 30700, description: '', rowIndex: 1, raw: {} }])[0].fingerprint;
-  assert.equal(after.fingerprint.trim(), again);
-  // an account with only older uploads accepts the next statement (nothing to chain to), and skips the known row
-  const nxt = await up(stmt('12/11/2026,LEGACY ROW,,,"700.00","30,700.00"', '13/11/2026,NEW AFTER LEGACY,,,"50.00","30,750.00"'), '2026-11', 'after-legacy.csv', acc);
-  assert.equal(nxt.chainStatus, 'legacy');
-  assert.deepEqual([nxt.newCount, nxt.duplicateCount], [1, 1]);
 });

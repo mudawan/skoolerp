@@ -1,27 +1,44 @@
 import { AdapterError, type StatementAdapter, type StatementInput } from '../types';
 import { genericCsvAdapter, genericXlsxAdapter } from './table-adapter';
-import { fileExt } from '../parse-utils';
+import { genericPdfAdapter } from './pdf-adapter';
 
-// Policy: only .xlsx and .csv statements, both read by the same strict table checks (table-adapter.ts).
-const adapters: StatementAdapter[] = [genericXlsxAdapter, genericCsvAdapter];
+// To support a new bank layout: write an adapter implementing StatementAdapter and add it here,
+// BEFORE the generic ones (the best detect() score wins; ties go to the earlier entry).
+const adapters: StatementAdapter[] = [genericPdfAdapter, genericCsvAdapter, genericXlsxAdapter];
+
+export function registerAdapter(adapter: StatementAdapter, position: 'first' | 'last' = 'first'): void {
+  if (adapters.some((a) => a.id === adapter.id)) throw new Error(`Statement adapter "${adapter.id}" is already registered.`);
+  if (position === 'first') adapters.unshift(adapter);
+  else adapters.push(adapter);
+}
 
 export const listAdapters = (): readonly StatementAdapter[] => adapters;
 
 export const getAdapter = (id: string): StatementAdapter | undefined => adapters.find((a) => a.id === id);
 
-export const ACCEPTED_EXTENSIONS = ['xlsx', 'csv'] as const;
+const MIN_CONFIDENCE = 0.3;
 
-/** The adapter for this file: by extension, and only if the real content matches that extension. */
-export async function selectAdapter(input: StatementInput): Promise<StatementAdapter> {
-  const ext = fileExt(input.filename);
-  if (!(ACCEPTED_EXTENSIONS as readonly string[]).includes(ext)) {
+/** The named adapter, or the one that is most confident it can read the file. */
+export async function selectAdapter(input: StatementInput, preferredId?: string): Promise<StatementAdapter> {
+  if (preferredId && preferredId !== 'auto') {
+    const a = getAdapter(preferredId);
+    if (!a) throw new AdapterError(`Unknown statement format "${preferredId}".`);
+    return a;
+  }
+  let best: { adapter: StatementAdapter; score: number } | null = null;
+  for (const adapter of adapters) {
+    let score = 0;
+    try {
+      score = await adapter.detect(input);
+    } catch {
+      score = 0;
+    }
+    if (score > (best?.score ?? 0)) best = { adapter, score };
+  }
+  if (!best || best.score < MIN_CONFIDENCE) {
     throw new AdapterError(
-      `Only Excel (.xlsx) and CSV (.csv) statements are accepted${ext ? `, not .${ext}` : ''}. Export the statement from the bank portal as Excel or CSV.`
+      'This file is not in a supported statement format. Upload a text PDF, a CSV or an .xlsx export of the statement.'
     );
   }
-  const adapter = adapters.find((a) => (a.formats as readonly string[]).includes(ext))!;
-  if ((await adapter.detect(input)) < 1) {
-    throw new AdapterError(`This file is named .${ext} but its content is not a real ${ext === 'xlsx' ? 'Excel (.xlsx) workbook' : 'CSV text file'}. Re-save it from Excel and try again.`);
-  }
-  return adapter;
+  return best.adapter;
 }

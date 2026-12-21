@@ -56,16 +56,8 @@ const isTyping = (t: EventTarget | null) => {
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 };
 
-const CHAIN_LABEL: Record<string, string> = {
-  first: 'First statement',
-  continues: 'Continues previous',
-  overlaps: 'Overlaps previous',
-  'catch-up': 'Catch-up',
-  within: 'Within loaded period',
-};
-
 export const BankStatementsView: React.FC = () => {
-  const { activeMonth, isMonthLocked, showToast, refreshFromServer, themeConfig, currentUser, bankAccounts } = useApp();
+  const { activeMonth, isMonthLocked, showToast, refreshFromServer, themeConfig, currentUser } = useApp();
   const preset = THEME_COLOR_PRESETS[themeConfig?.color || 'teal'] || THEME_COLOR_PRESETS.teal;
   const locked = isMonthLocked(activeMonth);
 
@@ -89,15 +81,7 @@ export const BankStatementsView: React.FC = () => {
 
   // Upload form
   const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<{ message: string; warnings: string[]; problems?: string[] } | null>(null);
-  const [showAllProblems, setShowAllProblems] = useState(false);
-  // The bank account the next statement belongs to (statements chain by balance per account).
-  const activeAccounts = useMemo(() => (bankAccounts || []).filter((a) => a.active), [bankAccounts]);
-  const [bankAccountId, setBankAccountId] = useState('');
-  useEffect(() => {
-    if (activeAccounts.length === 0) return setBankAccountId('');
-    if (!activeAccounts.some((a) => a.id === bankAccountId)) setBankAccountId((activeAccounts.find((a) => a.isDefault) || activeAccounts[0]).id);
-  }, [activeAccounts, bankAccountId]);
+  const [uploadError, setUploadError] = useState<{ message: string; warnings: string[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
 
@@ -212,19 +196,6 @@ export const BankStatementsView: React.FC = () => {
   const doUpload = async (file: File | undefined) => {
     if (!file) return;
     setUploadError(null);
-    setShowAllProblems(false);
-    if (!/\.(xlsx|csv)$/i.test(file.name)) {
-      setUploadError({
-        message: `Only Excel (.xlsx) and CSV (.csv) statements are accepted. "${file.name}" was not uploaded. Export the statement from the bank portal as Excel or CSV.`,
-        warnings: [],
-      });
-      if (fileRef.current) fileRef.current.value = '';
-      return;
-    }
-    if (activeAccounts.length > 1 && !bankAccountId) {
-      setUploadError({ message: 'Choose the bank account this statement is for.', warnings: [] });
-      return;
-    }
     if (isMonthLocked(activeMonth)) {
       setUploadError({
         message: `Fee books for ${formatMonthName(activeMonth)} are locked. Ingestion of new statements is disabled.`,
@@ -239,11 +210,10 @@ export const BankStatementsView: React.FC = () => {
         mimeType: file.type || '',
         contentBase64: await fileToBase64(file),
         feeMonth: activeMonth,
-        bankAccountId: bankAccountId || undefined,
       });
       if (!r.success) {
-        // A refused file is not stored anywhere; the card says what to fix.
-        setUploadError({ message: r.error, warnings: [], problems: r.problems });
+        setUploadError({ message: r.error, warnings: r.upload?.warnings || [] });
+        await loadUploads();
         return;
       }
       await loadUploads();
@@ -670,7 +640,7 @@ export const BankStatementsView: React.FC = () => {
                   <div className="text-xs font-bold text-slate-800 truncate">
                     {uploading ? 'Parsing statement content…' : 'Drop bank statement here'}
                   </div>
-                  <div className="text-[11px] text-slate-500 truncate">Excel (.xlsx) or CSV (.csv) only</div>
+                  <div className="text-[11px] text-slate-500 truncate">PDF, CSV, Excel (XLSX), or TXT</div>
                 </div>
               </div>
 
@@ -678,7 +648,7 @@ export const BankStatementsView: React.FC = () => {
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".csv,.xlsx"
+                  accept=".pdf,.csv,.xlsx,.txt"
                   className="hidden"
                   onChange={(e) => void doUpload(e.target.files?.[0])}
                 />
@@ -691,34 +661,6 @@ export const BankStatementsView: React.FC = () => {
                 >
                   {uploading ? 'Reading...' : 'Choose File'}
                 </button>
-              </div>
-            </div>
-
-            {/* Bank account + the upload rules */}
-            <div className="space-y-2">
-              {activeAccounts.length > 1 && (
-                <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
-                  <span className="shrink-0">Bank account</span>
-                  <select
-                    value={bankAccountId}
-                    onChange={(e) => setBankAccountId(e.target.value)}
-                    disabled={uploading || locked}
-                    className="flex-1 min-w-0 border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white text-slate-800"
-                  >
-                    {activeAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {[a.bankName || a.title, a.accountNumber].filter(Boolean).join(' · ')}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <div className="text-[11px] text-slate-600 leading-relaxed">
-                Columns: <strong>Date, Description, Debit, Credit, Balance</strong> (Reference optional). One bank account per file.
-                Each statement must continue from the previous one's balance.{' '}
-                <a href={bsApi.templateUrl('xlsx')} className="font-semibold text-teal-700 hover:underline">Excel template</a>
-                {' · '}
-                <a href={bsApi.templateUrl('csv')} className="font-semibold text-teal-700 hover:underline">CSV template</a>
               </div>
             </div>
 
@@ -737,24 +679,6 @@ export const BankStatementsView: React.FC = () => {
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                 {uploadError.message}
               </div>
-              {uploadError.problems && uploadError.problems.length > 1 && (
-                <div className="mt-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowAllProblems((v) => !v)}
-                    className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
-                  >
-                    {showAllProblems ? 'Hide the other problems' : `Show all ${uploadError.problems.length} problems`}
-                  </button>
-                  {showAllProblems && (
-                    <ul className="mt-1 list-disc pl-5 space-y-0.5 text-rose-800 text-[11px] max-h-40 overflow-y-auto">
-                      {uploadError.problems.map((p, i) => (
-                        <li key={i}>{p}</li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
               {uploadError.warnings.length > 0 && (
                 <ul className="mt-1.5 list-disc pl-5 space-y-0.5 text-rose-800 text-[11px]">
                   {uploadError.warnings.slice(0, 4).map((w, i) => (
@@ -838,17 +762,6 @@ export const BankStatementsView: React.FC = () => {
                             <span className="text-emerald-700 font-semibold">{u.counts.applied} applied</span>
                           )}
                         </div>
-                        {!isFailed && (
-                          <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-x-1.5 mt-0.5">
-                            {u.periodFrom && u.periodTo && (
-                              <span>{u.periodFrom === u.periodTo ? u.periodFrom : `${u.periodFrom} → ${u.periodTo}`}</span>
-                            )}
-                            {u.fileFormat && <span className="font-bold uppercase">{u.fileFormat}</span>}
-                            <span>{u.newCount} new{u.duplicateCount ? ` · ${u.duplicateCount} already loaded` : ''}</span>
-                            {u.chainStatus && CHAIN_LABEL[u.chainStatus] && <span className="text-emerald-700 font-semibold">{CHAIN_LABEL[u.chainStatus]}</span>}
-                            {u.bankAccountLabel && <span className="truncate max-w-[140px]" title={u.bankAccountLabel}>{u.bankAccountLabel}</span>}
-                          </div>
-                        )}
                       </div>
                     </div>
 

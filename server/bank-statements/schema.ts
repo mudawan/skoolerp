@@ -145,53 +145,6 @@ export async function backfillCollectionSource(db: SchemaRunner): Promise<void> 
   `);
 }
 
-/**
- * Upload policy columns, and a one-time move of older rows onto the new transaction identity (account + date + amount + balance).
- * Safe to repeat: rows already on version 2 are left alone, and a row whose new identity would collide with another is kept as it was.
- * Keep the hashed text in step with fingerprintBase() in fingerprint.ts.
- */
-export async function upgradeUploadPolicy(db: SchemaRunner): Promise<void> {
-  await db.query(`
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS bank_account_id VARCHAR(64);
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS opening_balance NUMERIC(16,2);
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS closing_balance NUMERIC(16,2);
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS first_balance NUMERIC(16,2);
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS debit_total NUMERIC(16,2);
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS credit_total NUMERIC(16,2);
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS row_count INTEGER;
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS chain_status VARCHAR(16);
-    ALTER TABLE bank_statement_uploads ADD COLUMN IF NOT EXISTS file_format VARCHAR(8);
-    ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS fp_version SMALLINT NOT NULL DEFAULT 1;
-    CREATE INDEX IF NOT EXISTS idx_bank_statement_uploads_account ON bank_statement_uploads (institution_id, bank_account_id);
-  `);
-  // Older uploads carry no account: when the school has exactly one active bank account they belong to it.
-  await db.query(`
-    UPDATE bank_statement_uploads u
-       SET bank_account_id = (SELECT b.id FROM bank_accounts b WHERE b.institution_id = u.institution_id AND b.active = TRUE LIMIT 1)
-     WHERE u.bank_account_id IS NULL AND u.opening_balance IS NULL
-       AND (SELECT COUNT(*) FROM bank_accounts b WHERE b.institution_id = u.institution_id AND b.active = TRUE) = 1;
-  `);
-  await db.query(`
-    WITH calc AS (
-      SELECT t.id, t.institution_id,
-             encode(sha256(convert_to('v2|' || COALESCE(u.bank_account_id, '') || '|' || t.txn_date || '|' ||
-                    round(t.amount * 100)::bigint || '|' || round(t.balance * 100)::bigint || '|1', 'UTF8')), 'hex') AS fp
-        FROM bank_statement_transactions t
-        JOIN bank_statement_uploads u ON u.id = t.upload_id
-       WHERE t.fp_version = 1 AND t.balance IS NOT NULL AND t.status <> 'duplicate'
-    ), uniq AS (
-      SELECT institution_id, fp FROM calc GROUP BY institution_id, fp HAVING COUNT(*) = 1
-    )
-    UPDATE bank_statement_transactions t
-       SET fingerprint = c.fp, fp_version = 2
-      FROM calc c
-     WHERE c.id = t.id
-       AND EXISTS (SELECT 1 FROM uniq q WHERE q.institution_id = c.institution_id AND q.fp = c.fp)
-       AND NOT EXISTS (SELECT 1 FROM bank_statement_transactions x
-                        WHERE x.institution_id = t.institution_id AND x.fingerprint = c.fp AND x.status <> 'duplicate');
-  `);
-}
-
 export async function ensureBankStatementSchema(db: SchemaRunner): Promise<void> {
   if (ready) return;
   // pg_trgm is created by the main schema; repeating it is harmless and lets this run standalone.
@@ -229,7 +182,6 @@ export async function ensureBankStatementSchema(db: SchemaRunner): Promise<void>
     CREATE INDEX IF NOT EXISTS idx_bank_statement_fragment_source ON bank_statement_fragments (source_txn_id);
   `);
   await backfillCollectionSource(db);
-  await upgradeUploadPolicy(db);
   await db.query(`
     ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS dues_amount NUMERIC(14,2);
     ALTER TABLE bank_statement_transactions ADD COLUMN IF NOT EXISTS fine_amount NUMERIC(14,2);

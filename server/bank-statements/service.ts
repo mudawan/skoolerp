@@ -20,9 +20,7 @@ import { AdapterError, type ParsedStatement, type StatementInput } from './types
 import { getChangedVouchers, reverseCollectionPayments, type RoundingPolicy } from '../../src/utils/feeMath';
 import type { FeeVoucher } from '../../src/types';
 import { selectAdapter } from './adapters/registry';
-import { fingerprintAll, hashBuffer, FINGERPRINT_VERSION } from './fingerprint';
-import { checkContinuity, type UploadAnchor } from './continuity';
-import { fileExt, toMinor } from './parse-utils';
+import { fingerprintAll, hashBuffer } from './fingerprint';
 import { extractFragments, lookupTexts, scoreHistory } from './fragments';
 import { cleanScanCode, resolveScannedVoucher } from '../voucher-scan';
 import {
@@ -36,7 +34,7 @@ import {
 } from './suggest';
 
 export class HttpError extends Error {
-  constructor(public httpStatus: number, message: string, public problems?: string[]) {
+  constructor(public httpStatus: number, message: string) {
     super(message);
     this.name = 'HttpError';
   }
@@ -124,15 +122,6 @@ function mapUpload(r: any): StatementUploadSummary {
     uploadedBy: r.uploaded_by,
     uploadedByName: r.uploaded_by_name,
     uploadedAt: toIso(r.uploaded_at) as string,
-    fileFormat: r.file_format === 'csv' || r.file_format === 'xlsx' ? r.file_format : null,
-    bankAccountId: r.bank_account_id ?? null,
-    bankAccountLabel: r.bank_account_id ? [r.ba_bank || r.ba_title, r.ba_no].filter(Boolean).join(' · ') || null : null,
-    openingBalance: r.opening_balance === null || r.opening_balance === undefined ? null : num(r.opening_balance),
-    closingBalance: r.closing_balance === null || r.closing_balance === undefined ? null : num(r.closing_balance),
-    debitTotal: r.debit_total === null || r.debit_total === undefined ? null : num(r.debit_total),
-    creditTotal: r.credit_total === null || r.credit_total === undefined ? null : num(r.credit_total),
-    rowCount: r.row_count === null || r.row_count === undefined ? null : Number(r.row_count),
-    chainStatus: r.chain_status ?? null,
     counts: {
       pending: Number(r.c_pending || 0),
       assigned: Number(r.c_assigned || 0),
@@ -205,7 +194,7 @@ function mapTx(r: any): StatementTxRow {
 }
 
 const UPLOAD_SELECT = `
-  SELECT u.*, ba.bank_name AS ba_bank, ba.title AS ba_title, ba.account_number AS ba_no,
+  SELECT u.*,
     COALESCE(c.c_pending,0) AS c_pending, COALESCE(c.c_assigned,0) AS c_assigned,
     COALESCE(c.c_applied,0) AS c_applied, COALESCE(c.c_ignored,0) AS c_ignored, COALESCE(c.c_deposit,0) AS c_deposit,
     COALESCE(c.a_pending,0) AS a_pending, COALESCE(c.a_assigned,0) AS a_assigned,
@@ -225,7 +214,6 @@ const UPLOAD_SELECT = `
       SUM(amount) FILTER (WHERE status='deposit') AS a_deposit
     FROM bank_statement_transactions WHERE institution_id = $1 GROUP BY upload_id
   ) c ON c.upload_id = u.id
-  LEFT JOIN bank_accounts ba ON ba.id = u.bank_account_id AND ba.institution_id = u.institution_id
   WHERE u.institution_id = $1`;
 
 const TX_SELECT = `
@@ -309,8 +297,7 @@ export interface UploadInput {
   mimeType?: string;
   buffer: Buffer;
   feeMonth: string;
-  /** The institution's bank account this statement belongs to (required when the school has several). */
-  bankAccountId?: string;
+  adapterId?: string;
 }
 
 export async function isMonthLocked(db: Queryable, institutionId: string, month: string): Promise<boolean> {
@@ -354,45 +341,29 @@ export async function createUpload(
     throw new HttpError(423, `Fee books for ${input.feeMonth} are locked. An Admin must unlock the month before a statement can be loaded into it.`);
   }
 
-  // Which bank account is this statement for? (Used to chain statements together and to tell identical-looking credits apart.)
-  const acctRows = (
-    await deps.pool.query(`SELECT id, bank_name, title, account_number FROM bank_accounts WHERE institution_id = $1 AND active = TRUE ORDER BY is_default DESC, created_at`, [institutionId])
-  ).rows as Array<{ id: string; bank_name: string | null; title: string | null; account_number: string | null }>;
-  let account: (typeof acctRows)[number] | null = null;
-  if (input.bankAccountId) {
-    account = acctRows.find((a) => a.id === input.bankAccountId) || null;
-    if (!account) throw new HttpError(400, 'The selected bank account was not found or is not active.');
-  } else if (acctRows.length === 1) account = acctRows[0];
-  else if (acctRows.length > 1) throw new HttpError(400, 'Choose the bank account this statement is for.');
-  const accountKey = account?.id ?? '';
-
   const fileHash = hashBuffer(input.buffer);
   // The same file twice adds nothing: refuse before parsing or storing anything.
   const already = await findParsedUploadByHash(deps.pool, institutionId, fileHash);
   if (already) throw exactDuplicateError(already);
   const stmtInput: StatementInput = { filename, mimeType: input.mimeType, buffer: input.buffer };
 
-  // Parse OUTSIDE any database transaction. A file that breaks the upload policy is rejected as a whole: nothing is stored.
-  let parsed: ParsedStatement;
-  let adapter;
+  // Parse OUTSIDE any database transaction: it can be slow and touches nothing in the database.
+  let parsed: ParsedStatement | null = null;
+  let adapterId: string | null = null;
+  let adapterVersion: string | null = null;
+  let parseError: string | null = null;
   try {
-    adapter = await selectAdapter(stmtInput);
+    const adapter = await selectAdapter(stmtInput, input.adapterId);
+    adapterId = adapter.id;
+    adapterVersion = adapter.version;
     parsed = await adapter.parse(stmtInput, { feeMonth: input.feeMonth });
   } catch (err: any) {
-    if (err instanceof AdapterError) throw new HttpError(422, err.message, err.problems);
-    console.error('[BankStatements] Unexpected parse failure:', err);
-    throw new HttpError(422, `The file could not be read (${err?.message || 'unexpected error'}).`);
-  }
-  const warnings = [...parsed.warnings];
-  const digits = (v?: string | null) => (v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
-  if (account && parsed.accountNumber && account.account_number) {
-    const a = digits(parsed.accountNumber);
-    const b = digits(account.account_number);
-    if (a && b && !a.endsWith(b) && !b.endsWith(a)) {
-      warnings.push(`The file shows account ${parsed.accountNumber} but you selected ${account.title || account.bank_name || ''} ${account.account_number}. Check you chose the right account.`);
+    if (err instanceof AdapterError) parseError = err.message;
+    else {
+      console.error('[BankStatements] Unexpected parse failure:', err);
+      parseError = `The file could not be read (${err?.message || 'unexpected error'}).`;
     }
   }
-  const fileFormat = fileExt(filename) === 'csv' ? 'csv' : 'xlsx';
 
   try {
     return await storeUpload();
@@ -407,43 +378,6 @@ export async function createUpload(
 
   async function storeUpload(): Promise<StatementUploadSummary> {
   return deps.withTx(async (db) => {
-    // One statement at a time per account, so two operators cannot both pass the continuity check.
-    await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`bsu:${institutionId}:${accountKey}`]);
-
-    // Statements already loaded for this account (all months): their balance anchors.
-    const prior = await db.query(
-      `SELECT id, filename, period_from, period_to, opening_balance, closing_balance, first_balance, uploaded_at
-         FROM bank_statement_uploads
-        WHERE institution_id = $1 AND COALESCE(bank_account_id,'') = $2 AND parse_status = 'parsed'`,
-      [institutionId, accountKey]
-    );
-    const anchors: UploadAnchor[] = prior.rows
-      .filter((r: any) => r.opening_balance !== null && r.closing_balance !== null && r.first_balance !== null && r.period_from && r.period_to)
-      .map((r: any) => ({
-        id: r.id, filename: r.filename, periodFrom: r.period_from, periodTo: r.period_to,
-        openingBalance: toMinor(Number(r.opening_balance)), closingBalance: toMinor(Number(r.closing_balance)),
-        firstBalance: toMinor(Number(r.first_balance)), uploadedAt: toIso(r.uploaded_at) as string,
-      }));
-    const hasLegacy = prior.rows.length > anchors.length;
-    const cont = checkContinuity(anchors, hasLegacy, parsed.chain, parsed.ledger);
-    if (!cont.ok) throw new HttpError(409, cont.message);
-
-    // A row that agrees with a loaded one on date and balance must agree on the amount too.
-    const dates = [...new Set(parsed.ledger.map((l) => l.date))];
-    const known = await db.query(
-      `SELECT t.txn_date, t.balance, t.amount FROM bank_statement_transactions t
-         JOIN bank_statement_uploads u ON u.id = t.upload_id
-        WHERE t.institution_id = $1 AND COALESCE(u.bank_account_id,'') = $2 AND t.status <> 'duplicate' AND t.txn_date = ANY($3::text[]) AND t.balance IS NOT NULL`,
-      [institutionId, accountKey, dates]
-    );
-    const knownAmt = new Map<string, number>(known.rows.map((r: any) => [`${r.txn_date}|${toMinor(Number(r.balance))}`, toMinor(Number(r.amount))]));
-    for (const l of parsed.ledger) {
-      const k = knownAmt.get(`${l.date}|${l.balance}`);
-      if (k !== undefined && k !== l.credit) {
-        throw new HttpError(409, `Row ${l.rowIndex} (${l.date}): the balance matches a transaction already loaded, but the amount differs. These statements disagree; nothing was saved.`);
-      }
-    }
-
     const fileId = rid('bsf');
     await db.query(
       `INSERT INTO bank_statement_files (id, institution_id, file_hash, filename, mime_type, size_bytes, content)
@@ -454,27 +388,25 @@ export async function createUpload(
     const storedFileId = fileRow.rows[0].id as string;
 
     const uploadId = rid('bsu');
-    const c = parsed.chain;
-    if (parsed.transactions.length === 0) warnings.push('No credit transactions were found in this statement.');
+    const warnings = parsed ? [...parsed.warnings] : [];
+    if (parsed && parsed.transactions.length === 0) warnings.push('No credit transactions were found in this statement.');
 
     await db.query(
       `INSERT INTO bank_statement_uploads
         (id, institution_id, fee_month, filename, file_hash, file_id, adapter_id, adapter_version, bank_name, account_number,
-         period_from, period_to, parse_status, parse_error, warnings, uploaded_by, uploaded_by_name,
-         bank_account_id, opening_balance, closing_balance, first_balance, debit_total, credit_total, row_count, chain_status, file_format)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'parsed',NULL,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+         period_from, period_to, parse_status, parse_error, warnings, uploaded_by, uploaded_by_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
-        uploadId, institutionId, input.feeMonth, filename, fileHash, storedFileId, adapter.id, adapter.version,
-        account?.bank_name ?? null, parsed.accountNumber ?? account?.account_number ?? null, c.firstDate, c.lastDate,
-        JSON.stringify(warnings), actor.id, actor.name,
-        account?.id ?? null, c.openingBalance / 100, c.closingBalance / 100, c.firstBalance / 100, c.debitTotal / 100, c.creditTotal / 100, c.rowCount, cont.status, fileFormat,
+        uploadId, institutionId, input.feeMonth, filename, fileHash, storedFileId, adapterId, adapterVersion,
+        parsed?.bankName ?? null, parsed?.accountNumber ?? null, parsed?.periodFrom ?? null, parsed?.periodTo ?? null,
+        parsed ? 'parsed' : 'failed', parseError, JSON.stringify(warnings), actor.id, actor.name,
       ]
     );
 
     let newCount = 0;
     let duplicateCount = 0;
-    if (parsed.transactions.length > 0) {
-      const fps = fingerprintAll(accountKey, parsed.transactions);
+    if (parsed && parsed.transactions.length > 0) {
+      const fps = fingerprintAll(parsed.accountNumber, parsed.transactions);
       const inserted = new Set<string>();
       for (let i = 0; i < fps.length; i += 200) {
         const chunk = fps.slice(i, i + 200);
@@ -482,11 +414,11 @@ export async function createUpload(
         const values = chunk.map((t, k) => {
           const o = k * 11;
           params.push(rid('bst'), institutionId, uploadId, t.rowIndex, t.fingerprint, t.date, t.amount, t.description, t.reference ?? null, t.balance ?? null, JSON.stringify(t.raw));
-          return `($${o + 1},$${o + 2},$${o + 3},$${o + 4},$${o + 5},$${o + 6},$${o + 7},$${o + 8},$${o + 9},$${o + 10},$${o + 11}::jsonb,'pending',${FINGERPRINT_VERSION})`;
+          return `($${o + 1},$${o + 2},$${o + 3},$${o + 4},$${o + 5},$${o + 6},$${o + 7},$${o + 8},$${o + 9},$${o + 10},$${o + 11}::jsonb,'pending')`;
         });
         const res = await db.query(
           `INSERT INTO bank_statement_transactions
-             (id, institution_id, upload_id, row_index, fingerprint, txn_date, amount, description, reference, balance, raw, status, fp_version)
+             (id, institution_id, upload_id, row_index, fingerprint, txn_date, amount, description, reference, balance, raw, status)
            VALUES ${values.join(',')}
            ON CONFLICT (institution_id, fingerprint) WHERE status <> 'duplicate' DO NOTHING
            RETURNING fingerprint`,
@@ -497,13 +429,8 @@ export async function createUpload(
       newCount = inserted.size;
       const dupes = fps.filter((t) => !inserted.has(t.fingerprint));
       duplicateCount = dupes.length;
-      // A statement that lies wholly inside the loaded period can only repeat what is loaded.
-      if (cont.status === 'within' && newCount > 0) {
-        const firstNew = fps.find((t) => inserted.has(t.fingerprint));
-        throw new HttpError(409, `Row ${firstNew?.rowIndex} (${firstNew?.date}): this statement lies inside a period already loaded, yet this credit is not in the loaded statements. These statements disagree; nothing was saved.`);
-      }
       if (dupes.length > 0) {
-        const knownRows = await db.query(
+        const known = await db.query(
           `SELECT id, fingerprint FROM bank_statement_transactions WHERE institution_id = $1 AND fingerprint = ANY($2) AND status <> 'duplicate'`,
           [institutionId, dupes.map((d) => d.fingerprint)]
         );
@@ -512,28 +439,28 @@ export async function createUpload(
           const src = await db.query(
             `SELECT u.filename, u.fee_month FROM bank_statement_transactions t JOIN bank_statement_uploads u ON u.id = t.upload_id
              WHERE t.id = ANY($1) ORDER BY u.uploaded_at ASC LIMIT 1`,
-            [knownRows.rows.map((r: any) => r.id)]
+            [known.rows.map((r: any) => r.id)]
           );
           const from = src.rows[0] ? ` (from "${src.rows[0].filename}", ${src.rows[0].fee_month})` : '';
           throw new HttpError(409, `All ${fps.length} transaction${fps.length === 1 ? '' : 's'} in this statement are already loaded${from}. Nothing new to add.`);
         }
-        const originalOf = new Map<string, string>(knownRows.rows.map((r: any) => [r.fingerprint.trim(), r.id]));
+        const originalOf = new Map<string, string>(known.rows.map((r: any) => [r.fingerprint.trim(), r.id]));
         for (const t of dupes) {
           await db.query(
             `INSERT INTO bank_statement_transactions
-               (id, institution_id, upload_id, row_index, fingerprint, txn_date, amount, description, reference, balance, raw, status, duplicate_of, fp_version)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,'duplicate',$12,${FINGERPRINT_VERSION})`,
+               (id, institution_id, upload_id, row_index, fingerprint, txn_date, amount, description, reference, balance, raw, status, duplicate_of)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,'duplicate',$12)`,
             [rid('bst'), institutionId, uploadId, t.rowIndex, t.fingerprint, t.date, t.amount, t.description, t.reference ?? null, t.balance ?? null, JSON.stringify(t.raw), originalOf.get(t.fingerprint) ?? null]
           );
         }
       }
     }
     await db.query(`UPDATE bank_statement_uploads SET total_credits = $1, new_count = $2, duplicate_count = $3 WHERE id = $4`, [
-      parsed.transactions.length, newCount, duplicateCount, uploadId,
+      parsed ? parsed.transactions.length : 0, newCount, duplicateCount, uploadId,
     ]);
     await event(db, institutionId, actor, {
-      uploadId, action: 'upload',
-      detail: { filename, feeMonth: input.feeMonth, adapterId: adapter.id, total: parsed.transactions.length, newCount, duplicateCount, chain: cont.status, rows: c.rowCount },
+      uploadId, action: parsed ? 'upload' : 'upload_failed',
+      detail: { filename, feeMonth: input.feeMonth, adapterId, total: parsed?.transactions.length ?? 0, newCount, duplicateCount, error: parseError },
     });
     const out = await db.query(`${UPLOAD_SELECT} AND u.id = $2`, [institutionId, uploadId]);
     return mapUpload(out.rows[0]);
